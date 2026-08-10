@@ -118,9 +118,8 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
 export { createMcpServer, type CreateMcpServerOptions, type LatticeMcpServer } from './server.js';
 export { loadConfig, type McpConfig } from './config.js';
 export { resolvePrincipal, hashToken, UnauthenticatedError } from './auth.js';
-export { UnsupportedClauseError, type QueryParser, type SearchProvider } from './search/seam.js';
-export { parseQuery } from './search/parse.js';
-export { createCoreSearchProvider } from './search/core-provider.js';
+export type { QueryParser, SearchEngine } from './search/seam.js';
+export { createSearchEngine, ServiceNodeProvider } from './search/engine.js';
 export type { McpDeps } from './deps.js';
 
 /** `pnpm --filter @lattice/mcp start`. Guarded so importing this module never opens a pool. */

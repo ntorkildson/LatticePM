@@ -1,24 +1,22 @@
 import { sql, type SQL } from 'drizzle-orm';
 import type { Database } from '@lattice/db';
+import { readNodeCorpusRows, readNodeDocs } from '@lattice/core';
 import { docToRow, encodeSnapshot, type NodeDoc } from '@lattice/search';
 import type { NodeDelta, NodeDeltaPage, NodeSnapshot, NodeSnapshotRow } from '@lattice/schema';
 
 /**
- * The node corpus, as the client index wants it (§6.3).
+ * The node corpus over HTTP (§6.3).
  *
  * The client's search index is a *synced snapshot*, not a cache: fetch the whole node corpus
  * once, then apply ordered deltas forever. That is only affordable because a node row is small
  * and bodies are excluded — messages, which grow without bound, stay on the server behind
  * `PgMessageProvider`.
  *
- * Two things in here are load-bearing and easy to get subtly wrong.
- *
- * **A snapshot's version and its contents must come from one database snapshot.** If the rows
- * are read and *then* `max(event.seq)` is taken, a write landing in between produces a snapshot
- * labelled with a version newer than its contents — and the client, believing it is current,
- * never asks for the delta that would fix it. That is a silently stale index, the worst outcome
- * available here. So the version and the rows are read by a single statement: Postgres gives one
- * statement one MVCC snapshot, and the two values cannot disagree.
+ * The projection itself is no longer here. `readNodeCorpusRows` and `readNodeDocs` in
+ * `packages/core/src/corpus.ts` own the one definition of what a node looks like to a search
+ * index, because `apps/mcp` indexes the same documents and a second SELECT would be a second
+ * answer. What remains is the part that is genuinely about *serving a synced client*: chaining
+ * deltas, and deciding which nodes an event touched.
  *
  * **`prevSeq` chains across deltas, not across events.** `event.seq` is monotonic but not
  * gapless — a rolled-back transaction burns a value — and not every event touches the node
@@ -29,91 +27,15 @@ import type { NodeDelta, NodeDeltaPage, NodeSnapshot, NodeSnapshotRow } from '@l
  */
 
 /**
- * The projection, shared by the snapshot and the delta reads so the two cannot drift.
- *
- * `updated_at` becomes epoch milliseconds in SQL rather than in JavaScript because the row
- * travels through `to_jsonb`, and a timestamp crossing that boundary as text would have to be
- * parsed back — the exact round trip that `listEvents` in `packages/core` once got wrong.
- */
-const NODE_DOC_SELECT = sql`
-  SELECT n.id                                              AS id,
-         n.path::text                                      AS path,
-         n.title                                           AS title,
-         n.kind                                            AS "nodeKind",
-         n.state                                           AS state,
-         n.state_category                                  AS "stateCategory",
-         n.facets_resolved                                 AS facets,
-         assignee.handle                                   AS assignee,
-         author.handle                                     AS author,
-         n.objective                                       AS objective,
-         (extract(epoch FROM n.updated_at) * 1000)::bigint AS "updatedAt",
-         (n.archived_at IS NOT NULL)                       AS archived
-    FROM node n
-    LEFT JOIN principal assignee ON assignee.id = n.assignee_id
-    LEFT JOIN principal author   ON author.id = n.created_by`;
-
-/** The shape `to_jsonb` produces from the projection above. */
-interface DocRow {
-  id: string;
-  path: string;
-  title: string;
-  nodeKind: string;
-  state: string;
-  stateCategory: NodeDoc['stateCategory'];
-  facets: Record<string, string[]> | null;
-  assignee: string | null;
-  author: string | null;
-  objective: string | null;
-  updatedAt: number;
-  archived: boolean;
-}
-
-function toDoc(row: DocRow): NodeDoc {
-  return {
-    kind: 'node',
-    id: row.id,
-    path: row.path,
-    title: row.title,
-    nodeKind: row.nodeKind,
-    state: row.state,
-    stateCategory: row.stateCategory,
-    facets: row.facets ?? {},
-    assignee: row.assignee,
-    author: row.author,
-    objective: row.objective,
-    updatedAt: Number(row.updatedAt),
-    archived: row.archived,
-  };
-}
-
-function uuidList(ids: readonly string[]): SQL {
-  return sql.join(
-    ids.map((id) => sql`${id}::uuid`),
-    sql`, `,
-  );
-}
-
-/**
  * The whole node corpus plus the `event.seq` it was built at.
  *
- * Archived nodes are included. "Include archived" is a per-query toggle in the language
- * (`is:archived`, `has:archived`), and a round trip to the server to answer it would defeat the
- * point of holding the corpus locally at all.
+ * The version and the rows come from one statement, and therefore from one MVCC snapshot: a
+ * snapshot labelled newer than its contents is an index that never asks for the delta that would
+ * fix it. See `packages/core/src/corpus.ts`.
  */
 export async function buildNodeSnapshot(db: Database): Promise<NodeSnapshot> {
-  const result = await db.execute<{ version: string | bigint | null; rows: DocRow[] }>(sql`
-    SELECT (SELECT max(e.seq) FROM event e)                              AS version,
-           coalesce(jsonb_agg(to_jsonb(s) ORDER BY s.path), '[]'::jsonb) AS rows
-      FROM (${NODE_DOC_SELECT}) s
-  `);
-
-  const row = result.rows[0];
-  // An aggregate over a subquery with no GROUP BY always produces exactly one row, even when
-  // the corpus is empty. Asserting keeps the failure legible if that ever stops being true.
-  if (row === undefined) throw new Error('snapshot query returned no row');
-
-  const version = row.version === null || row.version === undefined ? 0n : BigInt(row.version);
-  return encodeSnapshot(row.rows.map(toDoc), version);
+  const { docs, version } = await readNodeCorpusRows(db);
+  return encodeSnapshot(docs, version);
 }
 
 /**
@@ -125,6 +47,13 @@ export async function buildNodeSnapshot(db: Database): Promise<NodeSnapshot> {
  * `in:` and `path:` filters would then quietly answer from.
  */
 const SUBTREE_KINDS: ReadonlySet<string> = new Set(['node.moved', 'node.archived']);
+
+function uuidList(ids: readonly string[]): SQL {
+  return sql.join(
+    ids.map((id) => sql`${id}::uuid`),
+    sql`, `,
+  );
+}
 
 export const DEFAULT_DELTA_LIMIT = 500;
 export const MAX_DELTA_LIMIT = 1000;
@@ -188,18 +117,7 @@ async function buildEntries(db: Database, events: readonly CorpusEvent[]): Promi
     }
   }
 
-  const docs = new Map<string, NodeDoc>();
-  if (wanted.size > 0) {
-    const rows = await db.execute<{ doc: DocRow }>(sql`
-      SELECT to_jsonb(s) AS doc
-        FROM (${NODE_DOC_SELECT}) s
-       WHERE s.id IN (${uuidList([...wanted])})
-    `);
-    for (const row of rows.rows) {
-      const doc = toDoc(row.doc);
-      docs.set(doc.id, doc);
-    }
-  }
+  const docs = await readNodeDocs(db, [...wanted]);
 
   return events.map((event) => {
     const ids = SUBTREE_KINDS.has(event.kind)

@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { sql } from 'drizzle-orm';
-import { ensurePrincipal, getPrincipal } from '@lattice/core';
-import { issueToken } from '@lattice/server';
+import { ensurePrincipal, getPrincipal, issueToken } from '@lattice/core';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { hashToken, resolvePrincipal, UnauthenticatedError } from '../src/auth.js';
 import { createMcpHarness, resultJson, type McpHarness } from './helpers/harness.js';
@@ -12,7 +11,9 @@ import { seedStudioTree } from './helpers/fixture.js';
  *
  * Both are tested here because the MCP surface is where an agent's reach is defined, and because
  * the token is the same credential the HTTP server takes — a claim worth proving rather than
- * commenting, which is why this file mints one with the HTTP server's own `issueToken`.
+ * commenting, which is why this file mints one with `issueToken` — the same function
+ * `apps/server` calls, now that hashing, minting, and verification live in one place
+ * (`packages/core/src/tokens.ts`) instead of once per adapter.
  */
 describe('authentication and authorization', () => {
   let harness: McpHarness;
@@ -127,8 +128,8 @@ describe('authentication and authorization', () => {
     }
 
     // And nothing was written.
-    const nodes = await harness.service.queryNodes(harness.nate, [{ text: 'Sneaky' }]);
-    expect(nodes.total).toBe(0);
+    const corpus = await harness.service.readNodeCorpus(harness.nate);
+    expect(corpus.docs.filter((doc) => doc.title === 'Sneaky')).toEqual([]);
   });
 
   it('attributes every write to the acting principal in the event log', async () => {

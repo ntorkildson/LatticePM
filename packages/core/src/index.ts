@@ -54,12 +54,18 @@ export {
   type NodeBriefOptions,
 } from './brief.js';
 
+export { readNodeCorpus, readNodeCorpusRows, readNodeDocs, type NodeCorpus } from './corpus.js';
+
 export {
-  queryNodes,
-  type NodeQueryClause,
-  type NodeQueryOptions,
-  type NodeQueryResult,
-} from './query.js';
+  hashToken,
+  issueToken,
+  revokeToken,
+  verifyToken,
+  type IssuedToken,
+  type IssueTokenInput,
+  type TokenRejection,
+  type TokenVerification,
+} from './tokens.js';
 
 export { listFacets, removeFacet, setFacet, type FacetChange } from './facets.js';
 export {

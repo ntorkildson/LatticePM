@@ -2,7 +2,7 @@ import type { Database } from '@lattice/db';
 import type { LatticeService } from '@lattice/core';
 import type { Principal } from '@lattice/schema';
 import type { McpConfig } from './config.js';
-import type { QueryParser, SearchProvider } from './search/seam.js';
+import type { QueryParser, SearchEngine } from './search/seam.js';
 
 /**
  * Everything a tool handler is allowed to reach.
@@ -23,8 +23,8 @@ export interface McpDeps {
   service: LatticeService;
   /** The agent principal this server acts as. Passed to every service call. */
   principal: Principal;
-  /** Null when no provider is mounted; `search` then reports that rather than returning nothing. */
-  search: SearchProvider | null;
-  /** Null for the same reason: the §6.4 parser ships with `@lattice/search`. */
+  /** Null when no engine is mounted; `search` then reports that rather than returning nothing. */
+  search: SearchEngine | null;
+  /** Null for the same reason. Both come from `@lattice/search`, and move in lockstep. */
   parseQuery: QueryParser | null;
 }

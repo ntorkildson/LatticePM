@@ -1,6 +1,5 @@
 import { connect } from '@lattice/db';
-import { ensurePrincipal } from '@lattice/core';
-import { issueToken } from '../src/auth.js';
+import { ensurePrincipal, issueToken } from '@lattice/core';
 import { loadConfig } from '../src/config.js';
 
 /**

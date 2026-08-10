@@ -1,5 +1,11 @@
 import { z } from 'zod';
-import { pathSchema, principalSchema, uuidSchema, type Principal } from './primitives.js';
+import {
+  pathSchema,
+  principalSchema,
+  stateCategorySchema,
+  uuidSchema,
+  type Principal,
+} from './primitives.js';
 import { edgeSchema, type Edge } from './edge.js';
 import { eventSchema, type Event } from './event.js';
 import { nodeFacetSchema, type NodeFacet } from './facet.js';
@@ -152,6 +158,208 @@ export function encodePrincipal(principal: Principal): PrincipalWire {
     ...principal,
     createdAt: encodeDate(principal.createdAt),
     disabledAt: principal.disabledAt === null ? null : encodeDate(principal.disabledAt),
+  };
+}
+
+export function decodePrincipal(wire: PrincipalWire): Principal {
+  return {
+    ...wire,
+    createdAt: decodeDate(wire.createdAt),
+    disabledAt: wire.disabledAt === null ? null : decodeDate(wire.disabledAt),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// The node brief
+// ---------------------------------------------------------------------------
+
+/**
+ * The orienting read (§8.4), on the wire.
+ *
+ * The brief is computed in `packages/core` — `getNodeBrief` — precisely so that it is not an MCP
+ * feature. `GET /nodes/:ref/brief` and the `node_brief` tool are two serialisations of one
+ * function, which is what stops an agent being able to see something a human cannot.
+ *
+ * Only three fields need encoding at all: `activity.recent[].seq` and `cursor` are `event.seq`
+ * values and therefore bigints, and the timestamps are `Date`s. Everything else is already JSON.
+ */
+
+const briefNodeRefSchema = z.object({
+  id: uuidSchema,
+  path: pathSchema,
+  title: z.string(),
+});
+
+export const briefStateWireSchema = z.object({
+  key: z.string(),
+  label: z.string(),
+  category: stateCategorySchema,
+  /** The workflow the key is drawn from. Its full state list is in `GET /workflows`. */
+  workflow: z.string(),
+});
+
+export const briefChildWireSchema = briefNodeRefSchema.extend({
+  state: z.string(),
+  category: stateCategorySchema,
+  assignee: z.string().nullable(),
+  childCount: z.number().int().min(0),
+});
+
+export const briefEdgeRefWireSchema = briefNodeRefSchema.extend({
+  edgeId: uuidSchema,
+  state: z.string(),
+  category: stateCategorySchema,
+  note: z.string().nullable(),
+});
+
+export const briefEventWireSchema = z.object({
+  seq: seqStringSchema,
+  at: isoTimestampSchema,
+  kind: z.string(),
+  /** The node the event is about, which for a subtree brief is often not the brief's node. */
+  path: pathSchema.nullable(),
+  actor: z.string().nullable(),
+  payload: z.record(z.unknown()),
+});
+
+export const nodeBriefWireSchema = z.object({
+  node: nodeWireSchema,
+  state: briefStateWireSchema,
+  assignee: principalWireSchema.nullable(),
+  parent: briefNodeRefSchema.nullable(),
+  /** True when the caller reached this node through a stale path (§7.3). */
+  viaAlias: z.boolean(),
+  requestedPath: pathSchema.nullable(),
+  facets: z.object({
+    /** Authored on this node only; inheritance is M2. */
+    direct: z.record(z.array(z.string())),
+    /** Explicit "this node does not carry the value an ancestor set". Usually empty. */
+    negated: z.record(z.array(z.string())),
+  }),
+  children: z.object({
+    count: z.number().int().min(0),
+    byCategory: stateRollupSchema,
+    /** Blocked first, then active, then the rest: what a reader needs to see, capped. */
+    notable: z.array(briefChildWireSchema),
+  }),
+  /** Every descendant, not just direct children, so a depth limit never makes a count lie. */
+  descendants: stateRollupSchema,
+  /** Incoming `blocks` edges whose source is still live. These are what stop work here. */
+  blockers: z.array(briefEdgeRefWireSchema),
+  /** Incoming `blocks` edges already satisfied — a count, because nobody needs the list. */
+  resolvedBlockers: z.number().int().min(0),
+  /** Outgoing `blocks` edges: what this node is holding up. */
+  blocking: z.array(briefEdgeRefWireSchema),
+  /** Non-`blocks` edges, counted by kind. */
+  relatedCounts: z.record(z.number().int().min(0)),
+  activity: z.object({
+    events7d: z.number().int().min(0),
+    lastEventAt: isoTimestampSchema.nullable(),
+    /** Oldest-first, so it reads as a story. */
+    recent: z.array(briefEventWireSchema),
+  }),
+  /**
+   * The log position this brief was taken at. Feed it to `GET /events?afterSeq=` rather than
+   * re-reading the brief.
+   */
+  cursor: seqStringSchema.nullable(),
+});
+export type NodeBriefWire = z.infer<typeof nodeBriefWireSchema>;
+
+/**
+ * Domain brief to wire brief.
+ *
+ * Typed against the structural shape rather than importing `NodeBrief` from `@lattice/core`:
+ * `@lattice/schema` sits below core and must not depend on it. The compiler still checks the
+ * whole thing at the call site, because the argument has to be assignable.
+ */
+export function encodeNodeBrief(brief: {
+  node: Node;
+  state: z.infer<typeof briefStateWireSchema>;
+  assignee: Principal | null;
+  parent: z.infer<typeof briefNodeRefSchema> | null;
+  viaAlias: boolean;
+  requestedPath: string | null;
+  facets: { direct: Record<string, string[]>; negated: Record<string, string[]> };
+  children: {
+    count: number;
+    byCategory: z.infer<typeof stateRollupSchema>;
+    notable: z.infer<typeof briefChildWireSchema>[];
+  };
+  descendants: z.infer<typeof stateRollupSchema>;
+  blockers: z.infer<typeof briefEdgeRefWireSchema>[];
+  resolvedBlockers: number;
+  blocking: z.infer<typeof briefEdgeRefWireSchema>[];
+  relatedCounts: Record<string, number>;
+  activity: {
+    events7d: number;
+    lastEventAt: Date | null;
+    recent: {
+      seq: bigint;
+      at: Date;
+      kind: string;
+      path: string | null;
+      actor: string | null;
+      payload: Record<string, unknown>;
+    }[];
+  };
+  cursor: bigint | null;
+}): NodeBriefWire {
+  return {
+    ...brief,
+    node: encodeNode(brief.node),
+    assignee: brief.assignee === null ? null : encodePrincipal(brief.assignee),
+    activity: {
+      events7d: brief.activity.events7d,
+      lastEventAt:
+        brief.activity.lastEventAt === null ? null : encodeDate(brief.activity.lastEventAt),
+      recent: brief.activity.recent.map((event) => ({
+        ...event,
+        seq: event.seq.toString(),
+        at: encodeDate(event.at),
+      })),
+    },
+    cursor: brief.cursor === null ? null : brief.cursor.toString(),
+  };
+}
+
+/**
+ * Wire brief to domain brief.
+ *
+ * `NodeBrief` in `@lattice/core` is the shape this reconstructs; it cannot be named here, because
+ * `@lattice/schema` sits below core and depending on it would invert the stack. The structural
+ * type is checked at the SDK's call site instead, which is where it matters.
+ */
+export type NodeBriefDecoded = Omit<NodeBriefWire, 'node' | 'assignee' | 'activity' | 'cursor'> & {
+  node: Node;
+  assignee: Principal | null;
+  activity: {
+    events7d: number;
+    lastEventAt: Date | null;
+    recent: (Omit<z.infer<typeof briefEventWireSchema>, 'seq' | 'at'> & {
+      seq: bigint;
+      at: Date;
+    })[];
+  };
+  cursor: bigint | null;
+};
+
+export function decodeNodeBrief(wire: NodeBriefWire): NodeBriefDecoded {
+  return {
+    ...wire,
+    node: decodeNode(wire.node),
+    assignee: wire.assignee === null ? null : decodePrincipal(wire.assignee),
+    activity: {
+      events7d: wire.activity.events7d,
+      lastEventAt:
+        wire.activity.lastEventAt === null ? null : decodeDate(wire.activity.lastEventAt),
+      recent: wire.activity.recent.map((event) => ({
+        ...event,
+        seq: BigInt(event.seq),
+        at: decodeDate(event.at),
+      })),
+    },
+    cursor: wire.cursor === null ? null : BigInt(wire.cursor),
   };
 }
 

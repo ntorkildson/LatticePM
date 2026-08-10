@@ -209,10 +209,25 @@ describe('GET /search/snapshot', () => {
     ]);
     // The handles the client index needs to answer `from:` and `has:assignee` without a join.
     expect(decoded.docs.every((doc) => doc.author === 'nate')).toBe(true);
-    // Empty until M2: `facets_resolved` is the resolved (inherited) set and nothing writes it
-    // yet, so the column ships as `{}` and the client's `facet:` filter matches nothing. The
-    // snapshot carries the column regardless, so turning resolution on is a server change.
-    expect(decoded.docs.find((doc) => doc.path.endsWith('CombatMix'))!.facets).toEqual({});
+    // The facets a node actually carries, from `node_facet`.
+    //
+    // This used to assert `{}`, because the projection read `node.facets_resolved` — the
+    // *inherited* set, which is M2 work and is empty on every row today. The consequence was
+    // that `facet:discipline=art`, the design's own example query, matched nothing on the
+    // client index and later on the MCP one, silently. A filter that quietly matches nothing is
+    // worse than one that refuses, so the corpus now carries the direct facets and inheritance
+    // will widen this rather than switch it on.
+    expect(decoded.docs.find((doc) => doc.path.endsWith('CombatMix'))!.facets).toEqual({
+      discipline: ['audio'],
+    });
+    const { results: byFacet } = await new SearchService([
+      (() => {
+        const p = new LocalNodeProvider();
+        p.loadSnapshot(snapshot);
+        return p;
+      })(),
+    ]).collect(parseQuery('facet:discipline=audio').query);
+    expect(byFacet.map((result) => result.path)).toEqual(['Game.Audio.CombatMix']);
 
     const provider = new LocalNodeProvider();
     provider.loadSnapshot(snapshot);

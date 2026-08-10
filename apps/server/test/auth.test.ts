@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { LatticeApiError } from '@lattice/sdk';
-import { issueToken, revokeToken } from '../src/auth.js';
+import { issueToken, revokeToken } from '@lattice/core';
 import { createApiHarness, raw, type ApiHarness } from './helpers/harness.js';
 
 /**

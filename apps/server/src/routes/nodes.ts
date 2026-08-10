@@ -20,7 +20,9 @@ import {
   subtreeWireSchema,
   edgeListWireSchema,
   encodeEdge,
+  encodeNodeBrief,
   listEdgesQuerySchema,
+  nodeBriefWireSchema,
 } from '@lattice/schema';
 import type { MovedNode } from '@lattice/core';
 import { nodeRefFromParam } from '../http/refs.js';
@@ -30,6 +32,16 @@ const refParams = z.object({ ref: z.string().min(1) });
 const wildcardParams = z.object({ '*': z.string().min(1) });
 
 const includeArchivedQuery = z.object({
+  includeArchived: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
+});
+
+/** The brief's two caps and the archived toggle. Same clamps `getNodeBrief` applies. */
+const briefQuery = z.object({
+  activityLimit: z.coerce.number().int().min(0).max(50).default(5),
+  notableLimit: z.coerce.number().int().min(0).max(25).default(5),
   includeArchived: z
     .enum(['true', 'false'])
     .default('false')
@@ -197,6 +209,33 @@ export function registerNodeRoutes(router: Router): void {
             rollup: entry.rollup,
           })),
         },
+      };
+    },
+  );
+
+  router.add(
+    {
+      method: 'GET',
+      url: '/nodes/:ref/brief',
+      operationId: 'getNodeBrief',
+      summary: 'Everything needed to act on a node, in one read',
+      description:
+        'The orienting read of §8.4: objective, state and its category, assignee, direct facets, children rolled up by category with the notable ones named, **every** descendant counted, live blockers with their notes, what this node is blocking, recent activity, and the `event.seq` the whole thing was taken at. Shaped and capped, never a dump — it is meant to be read before every action rather than rationed. `cursor` is what to pass to `GET /events?afterSeq=` instead of re-reading the brief. Chat is out of Milestone 1 (D3), so there are no pinned decisions and no message digest: those fields are absent rather than empty, because `"decisions": []` is a claim that nobody has decided anything.',
+      tags: ['nodes'],
+      params: refParams,
+      query: briefQuery,
+      responses: [{ status: 200, schema: nodeBriefWireSchema, description: 'The brief.' }],
+      errors: [400, 401, 403, 404],
+    },
+    async ({ params, query, principal, deps }) => {
+      const brief = await deps.service.getNodeBrief(principal, nodeRefFromParam(params.ref), {
+        activityLimit: query.activityLimit,
+        notableLimit: query.notableLimit,
+        includeArchived: query.includeArchived,
+      });
+      return {
+        body: encodeNodeBrief(brief),
+        headers: { 'Lattice-Node-Id': brief.node.id },
       };
     },
   );

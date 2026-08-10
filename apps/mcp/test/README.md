@@ -37,10 +37,12 @@ framing and schema validation as stdio, without a child process to reap.
 `fileParallelism: false`: every file builds its own server against one shared database and
 truncates between tests, so running them in parallel would make that truncation a race.
 
-`auth.test.ts` imports `issueToken` from `@lattice/server` on purpose. The claim that the MCP
+`auth.test.ts` mints its token with `issueToken` from `@lattice/core`. The claim that the MCP
 server takes the same credential as the HTTP server is worth proving rather than commenting, and
-the hash function is duplicated across the two adapters (`hashToken`) precisely because an MCP
-adapter must not depend on the HTTP one.
+it is now true by construction: hashing, minting, and verification live in one place
+(`packages/core/src/tokens.ts`) rather than once per adapter. This package has no dependency on
+`@lattice/server`, in `src` or in `test` — an MCP adapter that depends on the HTTP one is the
+loop §7.1 forbids.
 
 The fixture in `helpers/fixture.ts` is built through `LatticeService`, not through SQL. Every node
 in it has a real creation event, a real channel, and a real workflow-derived state, so the tests

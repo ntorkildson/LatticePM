@@ -1,5 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { LatticeService } from '@lattice/core';
+import { parseQuery as parseSearchQuery } from '@lattice/search';
 import type { Database } from '@lattice/db';
 import type { Principal } from '@lattice/schema';
 import type { McpConfig } from './config.js';
@@ -7,9 +8,8 @@ import type { McpDeps } from './deps.js';
 import { registerNodeResource } from './resources/node.js';
 import { registerQueryReferenceResource } from './resources/query-reference.js';
 import { registerRegistryResource } from './resources/registry.js';
-import { createCoreSearchProvider } from './search/core-provider.js';
-import { parseQuery as interimParseQuery } from './search/parse.js';
-import type { QueryParser, SearchProvider } from './search/seam.js';
+import { createSearchEngine } from './search/engine.js';
+import type { QueryParser, SearchEngine } from './search/seam.js';
 import { registerChangelogTool } from './tools/changelog.js';
 import { registerNodeTools } from './tools/node.js';
 import { registerSearchTool } from './tools/search.js';
@@ -43,12 +43,14 @@ export interface CreateMcpServerOptions {
   principal: Principal;
   config: McpConfig;
   /**
-   * Inject `@lattice/search`'s provider here when it lands, and delete
-   * `src/search/core-provider.ts`. `null` mounts nothing and `search` reports it honestly.
-   * Omitted means "use the interim node provider over packages/core".
+   * The search engine.
+   *
+   * Omitted, one is built from `@lattice/search` over this server's node corpus. Pass your own
+   * to compose it differently; pass `null` to run without search, which makes the `search` tool
+   * say so instead of quietly returning nothing.
    */
-  search?: SearchProvider | null;
-  /** The §6.4 parser. Same story: `@lattice/search` owns the real one. */
+  search?: SearchEngine | null;
+  /** Defaults to `parseQuery` from `@lattice/search`, in lockstep with `search`. */
   parseQuery?: QueryParser | null;
   service?: LatticeService;
 }
@@ -62,10 +64,8 @@ export function createMcpServer(options: CreateMcpServerOptions): LatticeMcpServ
   const service = options.service ?? new LatticeService({ db: options.db });
 
   const search =
-    options.search === undefined
-      ? createCoreSearchProvider(service, options.principal)
-      : options.search;
-  const parseQuery = options.parseQuery === undefined ? interimParseQuery : options.parseQuery;
+    options.search === undefined ? createSearchEngine(service, options.principal) : options.search;
+  const parseQuery = options.parseQuery === undefined ? parseSearchQuery : options.parseQuery;
 
   const deps: McpDeps = {
     config: options.config,

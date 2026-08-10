@@ -107,13 +107,16 @@ applied and that re-running is a no-op.
 
 ## For the workstreams that build on this
 
-- The web app, the CLI, and the MCP server all go through `@lattice/sdk`. Its README is the
-  contract; the short version is that node references accept a UUID or a path, dates are `Date`,
-  `seq` is `bigint`, and `subscribe()` already owns reconnect and catch-up.
+- The web app and the CLI go through `@lattice/sdk`. Its README is the contract; the short version
+  is that node references accept a UUID or a path, dates are `Date`, `seq` is `bigint`, and
+  `subscribe()` already owns reconnect and catch-up. `nodes.brief()` is the one call a node page
+  needs — the §8.4 orienting read, `GET /nodes/:ref/brief`, the same computation the MCP
+  `node_brief` tool returns because both are serialisations of `getNodeBrief` in `packages/core`.
 - Search is wired: `buildServer()` mounts `@lattice/search` by default. `GET /search` searches
   messages server-side; nodes are searched in the client from a synced corpus, fed by
   `GET /search/snapshot`, `GET /search/deltas`, and `nodeDelta` frames on `/ws`. Pass
   `search: null` to run without it. See `apps/server/README.md`.
-- MCP: call `packages/core` directly, as §7.1 requires — not back through HTTP. The service
-  methods the HTTP layer uses are the ones to wrap, and `patchNode`, `listWorkflows`,
-  `listNodeKinds`, and `listFacetVocabulary` were added to that surface here.
+- MCP calls `packages/core` directly, as §7.1 requires — not back through HTTP, and not through
+  the SDK. It is built: see [`mcp.md`](./mcp.md) and `apps/mcp/README.md`. Bearer tokens are the
+  same credential on both adapters, and `hashToken`/`issueToken`/`verifyToken` now live in
+  `packages/core/src/tokens.ts` so the two cannot disagree about which tokens are valid.

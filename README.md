@@ -19,14 +19,34 @@ server, and future engine plugins are all clients of the same service layer.
 
 ## Status
 
-**Milestone 1, workstreams 1 and 2.** What exists today:
+**Milestone 1.** Every package below has code and a test suite. `apps/web` is in progress on
+another branch; `packages/cli` and `plugins/*` are manifests and nothing else.
 
-- `packages/schema` — Zod types shared by every layer
-- `packages/db` — Drizzle schema, SQL migrations, starter templates
-- `packages/core` — the domain service: nodes, channels, moves, aliases, states, facets, edges, events
+- `packages/schema` — the Zod vocabulary every layer shares: domain shapes, the wire shapes, and
+  the codecs between them. `Date` and `bigint` are encoded in exactly one place, and the OpenAPI
+  document is generated from these schemas rather than described beside them.
+- `packages/db` — Drizzle schema, the SQL migration chain, and starter templates. ltree paths,
+  the three-column facet foreign key, the `NOTIFY` trigger on `event`, and the `api_token` table.
+- `packages/core` — the domain service. Nodes, channels, moves, aliases, states, facets, edges,
+  events, the registry, templates, permissions, the §8.4 node brief, the node corpus a search
+  index reads, and API-token minting and verification. No transport, enforced by eslint.
+- `packages/search` — the query language and the search module: one parser, one AST,
+  `LocalNodeProvider` over an in-memory corpus, `PgMessageProvider` over `tsvector` and
+  `pg_trgm`, snapshot sync, and the ranking model with its score components.
+- `packages/sdk` — the typed HTTP client, with reconnecting WebSocket subscriptions.
+- `packages/vcs` — the version-control provider seam: path rules, commit linkage, and an
+  in-memory provider, ahead of the Git and Perforce plugins.
+- `apps/server` — Fastify. Every M1 route, the WebSocket with replay-from-cursor, bearer auth,
+  idempotency keys, the generated OpenAPI document, and the node-corpus snapshot and delta feed.
+- `apps/mcp` — the MCP server, over stdio and Streamable HTTP. `tree`, `node_get`, `node_brief`,
+  `node_create`, `search`, `changelog`, plus the registry, node, and query-language resources. A
+  sibling of `apps/server`, not a client of it: it calls `packages/core` directly, never HTTP.
 
-`apps/server`, `apps/web`, `packages/search`, `packages/sdk`, `packages/cli`, and `plugins/*` are
-directories with a package manifest and nothing in them yet. They are later workstreams.
+Two rules hold the shape together and are worth stating on the way in. **`packages/core` imports
+no transport**, enforced by an eslint rule rather than by discipline. **There is one search
+module**: nothing outside `packages/search` parses a query or decides what matches, which is why
+the search box, `GET /search`, and the MCP `search` tool cannot answer the same string
+differently.
 
 ## Running it
 
@@ -88,7 +108,8 @@ lattice/
 │   ├── core/             # Domain services. No HTTP, no MCP, no Fastify imports.
 │   ├── db/               # Drizzle schema, SQL migrations, starter templates
 │   ├── schema/           # Zod types shared server/client; source of the OpenAPI spec
-│   ├── search/           # SearchProvider interface + client-corpus and pg providers
+│   ├── search/           # The query language, the providers, and the ranking model
+│   ├── vcs/              # Provider seam for commit linkage, ahead of the plugins
 │   ├── sdk/              # Typed HTTP client used by web, cli, and integrations
 │   └── cli/              # Scoped-token CLI; another thin adapter over the SDK
 ├── plugins/

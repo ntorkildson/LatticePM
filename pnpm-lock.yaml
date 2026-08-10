@@ -50,6 +50,9 @@ importers:
       '@lattice/schema':
         specifier: workspace:*
         version: link:../../packages/schema
+      '@lattice/search':
+        specifier: workspace:*
+        version: link:../../packages/search
       '@modelcontextprotocol/sdk':
         specifier: ^1.30.0
         version: 1.30.0(zod@3.25.76)
@@ -63,9 +66,6 @@ importers:
         specifier: ^3.25.76
         version: 3.25.76
     devDependencies:
-      '@lattice/server':
-        specifier: workspace:*
-        version: link:../server
       '@types/pg':
         specifier: ^8.15.5
         version: 8.21.0
@@ -146,6 +146,9 @@ importers:
       '@lattice/schema':
         specifier: workspace:*
         version: link:../schema
+      '@lattice/search':
+        specifier: workspace:*
+        version: link:../search
       drizzle-orm:
         specifier: ^0.44.6
         version: 0.44.7(@types/pg@8.21.0)(pg@8.23.0)

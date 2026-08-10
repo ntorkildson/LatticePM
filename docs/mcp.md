@@ -2,7 +2,13 @@
 
 Workstream: `apps/mcp`, Milestone 1. What departs from §8 of the v1 design doc and what the
 earlier workstreams' handovers implied, in the same spirit as [`decisions.md`](./decisions.md) and
-[`api.md`](./api.md) — merge them when the branches land together.
+[`api.md`](./api.md).
+
+This branch has since been merged into the integrated tree, and three of its decisions were
+reversed on the way in — the interim search parser, the interim node provider, and the duplicated
+`hashToken`. Each was correct in isolation and wrong once the other branches were visible. The
+reversals are recorded here rather than edited out, because "why is there no second parser" is a
+question the next person will ask.
 
 Practical documentation lives with the code: [`apps/mcp/README.md`](../apps/mcp/README.md) for the
 tools, the resources, the token, and how to point a client at it.
@@ -33,8 +39,12 @@ the `lattice://node/<path>` resource are two serialisations of it. `GET /nodes/:
 route away whenever the web client wants the same summary — which it will, because "what is
 blocking this and what changed" is not an agent-specific question.
 
-`queryNodes` (`packages/core/src/query.ts`) was added for the same reason: `search` needs a
-structured read, and a read that lives in the adapter is a read the REST API cannot have.
+It is now that route, and `LatticeClient.nodes.brief()` besides. `queryNodes`
+(`packages/core/src/query.ts`) was added on this branch for the same reason — `search` needed a
+structured read — and was **deleted on merge**: with `@lattice/search` mounted, nothing called it,
+and two ways to ask the database which nodes match is the drift this rule exists to prevent. What
+replaced it is `readNodeCorpus` (`packages/core/src/corpus.ts`), which is not a query at all: it
+takes no filter and returns every node, because the thing that filters is the search module.
 
 ### The brief is camelCase, and the doc's sketch is snake_case
 
@@ -78,20 +88,29 @@ resource covers workflows and their states, node kinds, and the facet vocabulary
 argument for it is unchanged and is the reason it exists: publish the vocabulary or agents invent
 one.
 
-### `path:` with no wildcard means the subtree
+### ~~`path:` with no wildcard means the subtree~~ — reversed on merge
 
 §6.4 shows `path:Game.Inventory.**` and `path:Game.*.UI`, and says nothing about a wildcard-free
-`path:`. An agent that writes `path:Game.Inventory` means the inventory work, not one row, so it
-is treated as subtree containment — the same as `in:`. `path:Game.Inventory.*` is how to ask for
-the children alone. Documented in `lattice://query-reference` so the behaviour is discoverable
-rather than folkloric.
+`path:`. This branch read it as subtree containment — the same as `in:` — on the reasoning that an
+agent writing `path:Game.Inventory` means the inventory work, not one row.
 
-### `state:` accepts a category name
+`@lattice/search` had already decided otherwise: a wildcard-free `path:` is a substring of the
+whole path, and `in:` is the subtree operator. That is the better split, so `apps/mcp` moved. Two
+spellings of one filter is a wasted filter, the substring reading is not otherwise reachable
+(`path:Contro` finds `ControllerNav`), and `in:` is one keystroke longer. The agent that writes
+`path:Game.Inventory` still gets the whole subtree, because every descendant's path contains it.
+
+### ~~`state:` accepts a category name~~ — reversed on merge
 
 §6.4's `state:done` predates D2, where `done` is a _category_ and the literal state might be
-`merged` or `approved`. So `state:X` matches a category when `X` is one of the five, and a literal
-state key otherwise. Without this, a query written by anyone who has not read that studio's
-workflows matches nothing.
+`merged` or `approved`. This branch made `state:X` match a category when `X` was one of the five,
+and a literal state key otherwise.
+
+`@lattice/search` keeps `state:` strictly literal and never validates it against any list, which
+is the better rule and now the only one. A studio may legitimately name a literal state `done`;
+under the interim reading there was then no way to ask for it, and one string quietly meant two
+things depending on the spelling of somebody else's workflow. The category has always had its own
+spelling — `is:done` — and `lattice://query-reference` now says so in the sentence next to it.
 
 ### Authentication happens once, at startup
 
@@ -102,28 +121,94 @@ resolved at boot and the process refuses to start if it is bad. Authorisation is
 every tool passes the principal to a service method and every service method calls `authorize()`.
 A principal disabled mid-session is refused on its next call, which `test/auth.test.ts` proves.
 
-`hashToken` is duplicated from `apps/server/src/auth.ts` rather than imported, because an MCP
-adapter that depends on the HTTP adapter is the loop §7.1 forbids. The two must stay
-byte-compatible; the MCP test suite mints its token with the HTTP server's `issueToken` so that
-they cannot silently diverge. If a third adapter needs it — the CLI — extract a `packages/auth`
-instead of copying it again.
+`hashToken` was duplicated from `apps/server/src/auth.ts` on this branch rather than imported,
+because an MCP adapter that depends on the HTTP adapter is the loop §7.1 forbids, and that comment
+asked for an extraction if a third adapter ever needed it.
 
-### Search: an interim provider, not an honest empty answer
+**On merge it did not wait for a third.** Two adapters authenticating the same credential is
+already one implementation too many: the token is one thing — §8.1's scoped API token, the same
+row, the same digest, minted by the same script — and a security primitive that exists twice is a
+primitive that gets improved once. Hashing, minting, revoking, and verification now live in
+`packages/core/src/tokens.ts`, and both adapters keep only their own refusal: a 401 with the HTTP
+error envelope on one side, a line on stderr and a non-zero exit on the other.
 
-`apps/server` mounts `emptySearchProvider` and reports `unavailable` while `@lattice/search` is on
-another branch, which is right for an HTTP endpoint a client can feature-detect. It is wrong for an
-agent: a tool that returns nothing is a tool the agent stops calling, and it will never find out
-that the tool started working.
+It is in `packages/core` rather than a new `packages/auth` because the `api_token` table and
+`getPrincipal` are already reachable there and everything in the file is a pure function of a
+string and an `Executor`. §13's boundary is untouched — a bearer header, a `?token=` parameter,
+and `LATTICE_MCP_TOKEN` all reduce to an opaque string before they reach it, and no request
+object, framework, or socket is involved.
 
-So this package mounts an interim provider over `LatticeService.queryNodes`, behind the identical
-§6.1 interface, with the rule that makes it safe: **a clause it cannot evaluate is refused with a
-message naming it, never dropped.** `/regex/`, `|`, `has:decision`, `from:`, `after:`, `before:`
-all error. An empty result therefore always means "nothing matched", which is the property an agent
-has no way to verify for itself.
+### Search: an interim parser and provider, both deleted on merge
 
-It is a provider, not an engine: no index, no ranking (§6.5 belongs to `@lattice/search`; results
-come back in path order and claim no relevance), no message corpus. Swapping it out is
-`createMcpServer({ search, parseQuery })` plus deleting two files.
+While `@lattice/search` was on another branch, `apps/mcp` shipped its own §6.4 parser
+(`src/search/parse.ts`) and its own node provider over `LatticeService.queryNodes`
+(`src/search/core-provider.ts`). The reasoning was sound in isolation: `apps/server` could answer
+`unavailable` and let a client feature-detect, but a tool that returns nothing is a tool an agent
+stops calling and never finds out has started working.
+
+The reasoning stopped being sound the moment both branches were in one tree, and the merge proved
+it with the worst possible example. **The two parsers disagreed about `is:open`.** The MCP parser
+read it as "not done and not dropped"; `@lattice/search`, the HTTP server, `docs/workflows.md`,
+and the root README read it as the `open` **category**, with the union spelled `is:live`. An agent
+that learned the language from `lattice://query-reference` and handed a query to a colleague would
+have got a different list from the same string, and neither of them could have seen why.
+
+So both files are gone and the settled semantics are the merged repo's:
+
+- **`is:open` is the `open` category** — filed, not started. "Still live work" is `is:live`
+  (open, active, or blocked), and `is:closed` is its complement. `LIVE_CATEGORIES` in
+  `@lattice/schema` is the single definition both come from.
+- **`state:` is always a literal workflow state key**, never checked against the category list.
+  The MCP parser mapped `state:done` onto the `done` category, which is convenient right up to
+  the studio that names a literal state `done` — after which there is no way to ask for it, and
+  one string means two things. `is:done` is the category, and it always was.
+- **A wildcard-free `path:` is a substring of the whole path**, not a subtree. The MCP parser
+  collapsed `path:X` onto `in:X`, which threw away the substring reading entirely and left two
+  spellings of one filter. `path:Contro` finding `ControllerNav` is worth having, and `in:` is
+  right there for subtrees.
+
+The last two were rulings the MCP parser made that `@lattice/search` had made differently. In both
+cases the search module's version is the better one, so `apps/mcp` moved rather than the module.
+
+What is mounted now is `SearchService` over a `LocalNodeProvider` fed by
+`LatticeService.readNodeCorpus` (`apps/mcp/src/search/engine.ts`). §6.2 puts node search in an
+in-memory index rather than in SQL, and that is a decision about the index and not about the
+browser: an MCP server beside the database is as entitled to it as a browser is, and a real
+JavaScript `RegExp` comes with it. The corpus is re-read on every query so an agent finds the node
+it created in the previous call, and the read is an ordinary authorised service call, so `search`
+refuses a principal disabled mid-session like every other tool.
+
+The refusal rule survives the swap, moved up one layer. `@lattice/search` reports clauses a
+provider could not evaluate on the batch and keeps going, which is right for a UI that can render
+a warning beside the list; there is nothing beside a tool result, so `apps/mcp` turns a non-empty
+`unsupported` into an error naming the clause. Parser diagnostics get the same treatment: the
+module drops an unreadable term and reports it, and the tool refuses the query instead, because a
+dropped term _widens_ the result set and a wider answer looks exactly like a correct one.
+
+What the swap cost, stated plainly: `has:blocker` and `body:`/`has:body` are no longer answerable,
+because `blocks` edges and node bodies are not in the node corpus (§6.3). They are refused, not
+guessed at, and `node_brief` lists a node's live blockers in one call. What it gained: `|`,
+`/regex/`, `from:`, `title:`, `objective:`, `before:`/`after:`, `is:live`/`is:closed`, real
+ranking, and one language.
+
+### The node corpus projection moved into `packages/core`
+
+`apps/server` owned the SELECT that turns nodes into search documents, because it served
+`GET /search/snapshot`. `apps/mcp` needs the same documents and must not import from the HTTP
+adapter (§7.1), so the projection is now `readNodeCorpus` / `readNodeDocs` in
+`packages/core/src/corpus.ts` and both adapters read through it. Two SELECTs that have to agree
+forever about what a node looks like to an index is exactly the shape of the bug this whole
+document is about.
+
+Moving it surfaced one: the projection read `node.facets_resolved`, which is M2 work and is `{}`
+on every row today, so `facet:discipline=art` — the design's own example query — matched nothing,
+silently, on the client index and then on the MCP one. The corpus now aggregates the direct facets
+from `node_facet`, and inheritance will widen that rather than switch it on.
+
+`packages/core` gains a dependency on `@lattice/search` for the `NodeDoc` type. That is a
+vocabulary, not a transport: `@lattice/search` is a pure library over `@lattice/schema` with no
+driver, no socket, and no framework, and the alternative is a second definition of an indexed node.
+The eslint boundary is unchanged and still green.
 
 ## Things left undone, deliberately
 

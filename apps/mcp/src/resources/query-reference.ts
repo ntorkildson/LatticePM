@@ -1,4 +1,5 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { FILTERS, HAS_TARGETS, IS_VALUES, type Capability } from '@lattice/search';
 import type { McpDeps } from '../deps.js';
 
 /**
@@ -8,10 +9,56 @@ import type { McpDeps } from '../deps.js';
  * agent that reads this writes `facet:discipline=art in:Game.Inventory` instead of guessing, and
  * a human can paste the same string into the UI and see the same list.
  *
- * The last section is generated from the mounted provider rather than written down, because
- * "which parts work today" is a property of the deployment and a stale answer to it is worse
- * than none.
+ * The filter table is GENERATED from `FILTERS` in `@lattice/search`, not written out here. That
+ * is the whole reason the parser keeps its vocabulary in a table instead of a switch: a hand-
+ * written copy of the language is a second specification of it, and this resource is exactly
+ * where a wrong one does the most damage — an agent reads it, believes it, and writes queries
+ * against a language nobody implements. This file used to document `is:open` as "not done and
+ * not dropped" while `@lattice/search` read it as the `open` category, which is that failure in
+ * miniature.
+ *
+ * The availability section is generated too, from the mounted providers' `capabilities()`,
+ * because "which parts work today" is a property of the deployment and a stale answer to it is
+ * worse than none.
  */
+
+const CAPABILITY_SYNTAX: Partial<Record<Capability, string>> = {
+  substr: 'bare terms (substring)',
+  phrase: '"quoted phrases"',
+  regex: '/regular expressions/',
+  glob: 'path globs (`*`, `**`)',
+  'field:path': '`path:` and `in:`',
+  'field:title': '`title:`',
+  'field:body': '`body:`',
+  'field:objective': '`objective:`',
+  'field:facet': '`facet:`',
+  'field:state': '`state:`',
+  'field:stateCategory': '`is:` state categories',
+  'field:kind': '`kind:`',
+  'field:author': '`from:`',
+  'field:assignee': '`assignee:`',
+  'field:class': '`is:system` / `is:user`',
+  'field:date': '`before:` / `after:`',
+  'has:assignee': '`has:assignee`',
+  'has:objective': '`has:objective`',
+  'has:body': '`has:body`',
+  'has:children': '`has:children`',
+  'has:decision': '`has:decision`',
+  'has:thread': '`has:thread`',
+  'has:progress': '`has:progress`',
+  'has:facet': '`has:facet`',
+  'has:archived': '`has:archived`',
+  'has:blocker': '`has:blocker`',
+};
+
+const ALL_CAPABILITIES = Object.keys(CAPABILITY_SYNTAX) as Capability[];
+
+function filterTable(): string {
+  const rows = FILTERS.map(
+    (filter) => `| \`${filter.example}\` | ${filter.summary.replace(/\|/g, '\\|')} |`,
+  );
+  return ['| Example | Meaning |', '|---|---|', ...rows].join('\n');
+}
 
 const REFERENCE = `# Lattice query language
 
@@ -31,48 +78,105 @@ This is deliberate and is the thing stemmed-tokeniser search always gets wrong.
 | \`a \\| b\` | OR |
 | \`-a\` | NOT |
 | \`"drop shadow"\` | exact phrase, spaces included |
-| \`/\\bFX_[A-Z]{2,}_\\d{3}\\b/\` | regex |
+| \`/\\bFX_[A-Z]{2,}_\\d{3}\\b/\` | regex (JavaScript, not POSIX) |
 | \`*\` | one path segment |
 | \`**\` | any number of path segments |
 
 ## Field filters
 
 Field filters resolve against structured columns, never against text, so \`state:done\` is an
-equality check and not a string match on the word "done".
+equality check on a state key and not a string match on the word "done".
 
-| Filter | Meaning |
-|---|---|
-| \`path:Game.Inventory.**\` | everything in that subtree, at any depth |
-| \`path:Game.*.UI\` | \`UI\` exactly one level under any direct child of \`Game\` |
-| \`path:Game.Inventory\` | no wildcard: that node and everything beneath it |
-| \`in:Game.Audio\` | scope to a subtree |
-| \`state:in_review\` | a literal workflow state key |
-| \`state:done\` | one of the five categories: matches any state in it |
-| \`kind:bug\` | a registered node kind |
-| \`assignee:dana\` | a principal handle |
-| \`facet:discipline=art\` | a registered facet value |
-| \`facet:platform\` | carries that facet key at all |
-| \`is:open\` | not done and not dropped — i.e. live work |
-| \`is:active\` / \`is:blocked\` / \`is:done\` / \`is:dropped\` | by state category |
-| \`has:assignee\` \`has:objective\` \`has:children\` \`has:blockers\` | presence checks |
-| \`from:nate\` \`after:2026-07-01\` | message author and time (message corpus) |
+${filterTable()}
 
-## States and categories
+## States, categories, and \`is:\`
 
 States are user-defined per workflow: \`blockout\`, \`in_review\`, \`awaiting_vo\`. Every state maps
 to exactly one of five fixed **categories** — \`open\`, \`active\`, \`blocked\`, \`done\`,
-\`dropped\` — and cross-discipline queries use categories, because the literal keys of an art
-workflow and an engineering workflow have nothing in common. \`lattice://registry\` lists both.
+\`dropped\` — and cross-discipline queries use categories, because the literal state keys of an
+art workflow and an engineering workflow have nothing in common. \`lattice://registry\` lists
+both.
+
+\`is:\` takes ${IS_VALUES.map((value) => `\`${value}\``).join(', ')}.
+
+**Read \`is:open\` as the \`open\` category and nothing else.** It means "filed, not started" —
+work that is not yet \`active\` and not yet \`blocked\`. It is NOT a synonym for "unfinished".
+
+**"Still live work" is \`is:live\`**, which is \`open\`, \`active\`, or \`blocked\` — everything
+that is neither \`done\` nor \`dropped\`. \`is:closed\` is the complement. These two are the
+unions worth naming, and they are defined once in \`@lattice/schema\` so nothing anywhere carries
+a second definition of "still open".
+
+\`state:\` is always a literal workflow state and is never checked against a list, because states
+are rows a studio writes. \`state:done\` matches a workflow whose state is literally named
+\`done\`; the category is \`is:done\`.
 
 ## Examples
 
-    facet:discipline=art is:open
-    facet:milestone=vertical-slice -state:done
-    in:Game.Inventory has:blockers
+    facet:discipline=art is:live
+    facet:milestone=vertical-slice -is:done
+    in:Game.Inventory is:blocked
     path:Tech.Build.** kind:bug is:open
+    assignee:dana is:active
     inven ui
     "drop shadow"
+
+\`has:\` takes ${HAS_TARGETS.map((target) => `\`${target}\``).join(', ')}.
 `;
+
+function availabilitySection(deps: McpDeps): string {
+  if (deps.search === null) {
+    return [
+      '',
+      '## Availability on this server',
+      '',
+      'No search engine is mounted. The `search` tool says so rather than returning an empty',
+      'list; use `tree` and `node_brief` to navigate.',
+      '',
+    ].join('\n');
+  }
+
+  const providers = deps.search.providers ?? [];
+  const lines = [
+    '',
+    '## Availability on this server',
+    '',
+    'A clause the mounted engine cannot evaluate is REFUSED with a message naming it — never',
+    'dropped, and never post-filtered silently. An empty result therefore always means',
+    '"nothing matched".',
+    '',
+  ];
+
+  if (providers.length === 0) {
+    lines.push('The mounted engine does not enumerate its providers.', '');
+    return lines.join('\n');
+  }
+
+  const evaluable = new Set<string>();
+  for (const provider of providers)
+    for (const capability of provider.capabilities()) {
+      evaluable.add(capability);
+    }
+
+  const missing = ALL_CAPABILITIES.filter((capability) => !evaluable.has(capability)).map(
+    (capability) => CAPABILITY_SYNTAX[capability] ?? capability,
+  );
+
+  for (const provider of providers) {
+    lines.push(
+      `- \`${provider.id}\` — ${[...provider.kinds].join(' and ')} results` +
+        (provider.writable ? '' : ', read-only'),
+    );
+  }
+  lines.push('');
+  lines.push(
+    missing.length === 0
+      ? 'Every clause in this document is evaluated natively.'
+      : `Not evaluable here: ${missing.join(', ')}. Everything else in this document is.`,
+  );
+  lines.push('');
+  return lines.join('\n');
+}
 
 export function registerQueryReferenceResource(server: McpServer, deps: McpDeps): void {
   server.registerResource(
@@ -82,50 +186,17 @@ export function registerQueryReferenceResource(server: McpServer, deps: McpDeps)
       title: 'Query language reference',
       description:
         'The query language used by the search box, lenses, the REST /search endpoint, and the ' +
-        'search tool. Includes which clauses the currently mounted search provider can evaluate.',
+        'search tool. Includes which clauses the currently mounted search engine can evaluate.',
       mimeType: 'text/markdown',
     },
-    (uri) => {
-      const availability =
-        deps.search === null
-          ? [
-              '',
-              '## Availability on this server',
-              '',
-              'No search provider is mounted. The `search` tool says so rather than returning an',
-              'empty list; use `tree` and `node_brief` to navigate.',
-              '',
-            ].join('\n')
-          : [
-              '',
-              '## Availability on this server',
-              '',
-              `Mounted provider: \`${deps.search.id}\`, over ${[...deps.search.kinds].join(' and ')} results.`,
-              '',
-              'A clause the provider cannot evaluate is REFUSED with a message naming it — never',
-              'dropped. An empty result therefore always means "nothing matched".',
-              '',
-              deps.search.id === 'nodes-core'
-                ? [
-                    'This is the interim node provider. It evaluates substring and phrase terms,',
-                    'negation, `path:`, `in:`, `state:`, `kind:`, `assignee:`, `facet:`, `is:`,',
-                    'and `has:assignee|objective|children|blockers`. It refuses `|` (or),',
-                    '`/regex/`, `has:decision`, and `from:`/`after:`/`before:` — those arrive with',
-                    'the real search package, which also brings the message corpus and ranking.',
-                    'Results come back in path order; no relevance score is claimed.',
-                  ].join('\n')
-                : '',
-            ].join('\n');
-
-      return {
-        contents: [
-          {
-            uri: uri.href,
-            mimeType: 'text/markdown',
-            text: REFERENCE + availability,
-          },
-        ],
-      };
-    },
+    (uri) => ({
+      contents: [
+        {
+          uri: uri.href,
+          mimeType: 'text/markdown',
+          text: REFERENCE + availabilitySection(deps),
+        },
+      ],
+    }),
   );
 }

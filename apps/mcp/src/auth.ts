@@ -1,7 +1,5 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
-import { and, eq, gt, isNull, or, sql } from 'drizzle-orm';
-import { apiToken, type Database } from '@lattice/db';
-import { ensurePrincipal, getPrincipal } from '@lattice/core';
+import type { Database } from '@lattice/db';
+import { ensurePrincipal, verifyToken } from '@lattice/core';
 import type { Principal } from '@lattice/schema';
 import type { McpConfig } from './config.js';
 
@@ -13,23 +11,21 @@ import type { McpConfig } from './config.js';
  * `api_token` table, hashed the same way — an operator mints one token type, and revoking it
  * closes both doors at once.
  *
+ * That claim used to rest on a copy of `hashToken` in this file, with a comment asking the next
+ * person to extract it if a third adapter appeared. It did not wait for a third: two adapters in
+ * one tree, both authenticating the same token, is already one implementation too many. Hashing,
+ * minting, and verification now live in `packages/core/src/tokens.ts`; what stays here is this
+ * adapter's own refusal — a line on stderr and a non-zero exit, rather than a 401.
+ *
  * Authentication happens ONCE, at startup, not per tool call. An MCP session is a process the
  * studio started with a credential in its environment, which is a different shape from an HTTP
  * request that carries one; there is no second identity to discover mid-session. What *is*
  * per-call is authorisation: every tool passes this principal to a service method, and every
  * service method calls `authorize()` before it touches a row (`packages/core/src/authorize.ts`).
  * That is the only place a permission decision is made, here as everywhere else.
- *
- * NOTE FOR THE NEXT PERSON: `hashToken` must stay byte-compatible with
- * `apps/server/src/auth.ts`. It is duplicated rather than imported because an MCP adapter that
- * depends on the HTTP adapter is exactly the loop §7.1 forbids. If a third adapter needs it —
- * the CLI is the obvious candidate — extract it into a `packages/auth` instead of copying it
- * again.
  */
 
-export function hashToken(token: string): string {
-  return createHash('sha256').update(token, 'utf8').digest('hex');
-}
+export { hashToken } from '@lattice/core';
 
 export class UnauthenticatedError extends Error {
   readonly details: Record<string, unknown>;
@@ -39,12 +35,6 @@ export class UnauthenticatedError extends Error {
     this.name = 'UnauthenticatedError';
     this.details = details;
   }
-}
-
-function hashesMatch(presentedHash: string, storedHash: string): boolean {
-  const a = Buffer.from(presentedHash, 'hex');
-  const b = Buffer.from(storedHash, 'hex');
-  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 /** Resolve the principal this server acts as, or refuse to start. */
@@ -67,35 +57,16 @@ export async function resolvePrincipal(db: Database, config: McpConfig): Promise
     );
   }
 
-  const presentedHash = hashToken(config.token);
-  const [row] = await db
-    .select({ id: apiToken.id, principalId: apiToken.principalId, tokenHash: apiToken.tokenHash })
-    .from(apiToken)
-    .where(
-      and(
-        eq(apiToken.tokenHash, presentedHash),
-        isNull(apiToken.revokedAt),
-        or(isNull(apiToken.expiresAt), gt(apiToken.expiresAt, sql`now()`)),
-      ),
-    )
-    .limit(1);
-
-  if (!row || !hashesMatch(presentedHash, row.tokenHash)) {
+  const verified = await verifyToken(db, config.token);
+  if (!verified.ok) {
+    // Refused at the door as well as in `authorize`, so a revoked contractor's agent cannot even
+    // reach a tool handler. `authorize` is still the seam that decides; this is the door.
+    if (verified.reason === 'disabled') {
+      throw new UnauthenticatedError(`principal '${verified.principal.handle}' is disabled`, {
+        principalId: verified.principal.id,
+      });
+    }
     throw new UnauthenticatedError('token is unknown, revoked, or expired');
   }
-
-  await db
-    .update(apiToken)
-    .set({ lastUsedAt: sql`now()` })
-    .where(eq(apiToken.id, row.id));
-
-  const principal = await getPrincipal(db, row.principalId);
-  // Refused here as well as in `authorize`, so a revoked contractor's agent cannot even reach a
-  // tool handler. `authorize` is still the seam that decides; this is the door.
-  if (principal.disabledAt !== null) {
-    throw new UnauthenticatedError(`principal '${principal.handle}' is disabled`, {
-      principalId: principal.id,
-    });
-  }
-  return principal;
+  return verified.principal;
 }

@@ -24,13 +24,13 @@
     "@lattice/core": "workspace:*",
     "@lattice/db": "workspace:*",
     "@lattice/schema": "workspace:*",
+    "@lattice/search": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.30.0",
     "drizzle-orm": "^0.44.6",
     "pg": "^8.16.3",
     "zod": "^3.25.76"
   },
   "devDependencies": {
-    "@lattice/server": "workspace:*",
     "@types/pg": "^8.15.5",
     "tsx": "^4.20.7",
     "typescript": "^5.9.3",

@@ -101,12 +101,23 @@ describe('resources', () => {
     expect(registry.facets.note).toContain('deliberate act');
   });
 
-  it('documents the query language and which clauses the mounted provider can evaluate', async () => {
+  it('documents the query language and which clauses the mounted engine can evaluate', async () => {
     const reference = await read('lattice://query-reference');
     expect(reference).toContain('Literal substring, case-insensitive');
+    // The filter table is generated from `FILTERS` in `@lattice/search`, so an agent reading
+    // this resource is reading the parser rather than a paraphrase of it.
     expect(reference).toContain('facet:discipline=art');
-    expect(reference).toContain('Mounted provider: `nodes-core`');
-    expect(reference).toContain('It refuses `|` (or)');
+    expect(reference).toContain('`in:Game.Audio`');
+
+    // The reconciliation, stated where an agent will actually read it.
+    expect(reference).toContain('Read `is:open` as the `open` category and nothing else');
+    expect(reference).toContain('"Still live work" is `is:live`');
+    expect(reference).not.toContain('not done and not dropped — i.e. live work');
+
+    // And what this deployment can answer, generated from the providers' capabilities.
+    expect(reference).toContain('`nodes-local` — node results, read-only');
+    expect(reference).toContain('Not evaluable here:');
+    expect(reference).toContain('`has:blocker`');
   });
 
   it('resolves lattice://node/<path> to the same brief the tool returns', async () => {

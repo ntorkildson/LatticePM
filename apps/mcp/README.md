@@ -114,7 +114,7 @@ revoked, expired, or belongs to a disabled principal.
 | `node_get`    | `node` (path or id)                                                                        | The full node record including `ext`, as JSON                                   |
 | `node_brief`  | `node`, `activityLimit?` (0–50, default 5), `notableLimit?` (0–25, default 5)              | The orienting read. See below                                                   |
 | `node_create` | `parent?`, `title`, `kind`, `slug?`, `objective?`, `body?`, `state?`, `assignee?` (handle) | `{id, path, kind, state, category, channelId, eventSeq}`                        |
-| `search`      | `q` (§6.4 query), `limit?` (1–200, default 25), `cursor?`                                  | One line per hit plus a `-- N of M via <provider>` footer                       |
+| `search`      | `q` (§6.4 query), `limit?` (1–200, default 25), `cursor?`, `includeArchived?`              | One line per hit plus a `-- N of M via <provider>` footer                       |
 | `changelog`   | `cursor?` (event seq), `scope?` (node; includes its subtree), `limit?` (1–500, default 50) | `{events: [{seq, at, kind, path, actor, what, payload}], cursor, more}`         |
 
 Every `node`/`root`/`scope`/`parent` argument takes a dot path (`Game.Inventory.UI`) or a UUID,
@@ -289,35 +289,52 @@ half the time.
 `GET /search` take. One language, four surfaces: a query an agent writes can be pasted into the UI
 unchanged.
 
-`packages/search` is being built on another branch and is not in this worktree, so this package
-does what `apps/server` does: it states the §6.1 provider interface (`src/search/seam.ts`) and
-injects an implementation. The difference is that a search tool returning nothing is a tool an
-agent stops calling, so what is mounted here is an **interim node provider** over
-`LatticeService.queryNodes` — a structured read against the indexes the schema already has, not a
-second engine. It owns no index, no matching, no ranking, and no message corpus.
+"The same" is literal, and it took a correction to become so. This package shipped an **interim
+parser and provider** while `@lattice/search` was being built on another branch, and by the time
+the two met they disagreed: the interim parser read `is:open` as "not done and not dropped", while
+`@lattice/search`, `apps/server`, `docs/`, and the root README read it as the `open` **category**.
+Both are now deleted (`src/search/parse.ts`, `src/search/core-provider.ts`), and the parser, the
+AST, the matcher, and the ranking all come from `@lattice/search`.
 
-The rule that makes it safely replaceable: **a clause it cannot evaluate is refused, never
-dropped.** `/regex/`, `|` (or), `has:decision`, `from:`, `after:`, and `before:` come back as an
-error naming the clause and listing what the provider does support. An agent cannot see that an
-answer is wrong, so a search surface that quietly narrows the query is worse than one that says no.
-An empty result therefore always means "nothing matched".
+**Read `is:open` as the `open` category.** "Still live work" is `is:live` — open, active, or
+blocked — and `is:closed` is its complement. `state:` is always a literal workflow state key and
+is never checked against the category list; the category is what `is:` is for. A wildcard-free
+`path:` is a substring of the whole path (`path:Contro` finds `ControllerNav`); the subtree
+operator is `in:`.
 
-**To swap in the real provider:** add `@lattice/search`, pass its provider and parser to
-`createMcpServer({ search, parseQuery })`, and delete `src/search/core-provider.ts` and
-`src/search/parse.ts`. The tool, its arguments, its output, and the query reference resource do not
-change.
+What is mounted: `SearchService` over a `LocalNodeProvider` fed from `LatticeService.readNodeCorpus`
+(`src/search/engine.ts`). §6.2 puts node search in an in-memory index rather than in SQL, and that
+decision is about the index, not about the browser — an MCP server next to the database is as
+entitled to it as a browser is, and it gets a real JavaScript `RegExp` for free. The corpus is
+re-read on every query, so a node an agent created in the previous tool call is findable in this
+one, and the read goes through `authorize()` like every other.
+
+The rule that keeps it honest: **a clause the engine cannot evaluate is refused, never dropped.**
+`@lattice/search` reports such clauses on the batch; there is nothing beside a tool result to
+render a warning into, so the tool turns them into an error naming the clause. A term the parser
+could not read is refused for the same reason — dropping it widens the query, and a wider answer
+looks exactly like a correct one. An empty result therefore always means "nothing matched".
+
+Not evaluable over the node corpus today, and refused rather than guessed at: `body:` and
+`has:body` (node bodies are unbounded and excluded from the corpus, §6.3) and `has:blocker`
+(`blocks` edges are not in the corpus). `node_brief` lists a node's live blockers, which is the
+better read anyway. Message clauses — `is:system`, `is:user`, `has:decision`, `has:thread` —
+match no nodes, because chat is out of M1 (D3) and this engine returns node results only.
 
 ## Additions to `packages/core`
 
-Two reads that did not exist and belong in the service layer rather than here:
+Reads that did not exist and belong in the service layer rather than here:
 
-- `getNodeBrief(ctx, ref, options)` — `packages/core/src/brief.ts`. The §8.4 brief.
-- `queryNodes(ctx, clauses, options)` — `packages/core/src/query.ts`. A structured node query:
-  AND-ed, negatable clauses over path, text, state, category, kind, assignee, facets, and edge
-  presence. Not a search engine — the language, the parser, and the ranking stay in
-  `@lattice/search`.
+- `getNodeBrief(ctx, ref, options)` — `packages/core/src/brief.ts`. The §8.4 brief, now also
+  served as `GET /nodes/:ref/brief` and by `LatticeClient.nodes.brief()`.
+- `readNodeCorpus(ctx)` — `packages/core/src/corpus.ts`. Every node as a search index wants it,
+  plus the `event.seq` it was read at, from one statement. `apps/server` builds
+  `GET /search/snapshot` from the same projection, so the client index and the MCP index cannot
+  disagree about what a node looks like.
 
-Both are on `LatticeService`, so `GET /nodes/:ref/brief` and a real `/search` are a route away.
+`queryNodes` (`packages/core/src/query.ts`) was the third, and it is **deleted**. It existed only
+to back the interim provider; with `@lattice/search` mounted, nothing called it, and a second way
+to ask the database which nodes match is exactly the thing that drifts.
 
 ## Testing
 

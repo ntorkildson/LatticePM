@@ -5,6 +5,7 @@ import {
   decodeEdge,
   decodeEvent,
   decodeNode,
+  decodeNodeBrief,
   decodeNodeFacet,
   edgeListWireSchema,
   eventAckWireSchema,
@@ -17,6 +18,7 @@ import {
   movedNodeWireSchema,
   nodeKindListWireSchema,
   nodeKindSchema,
+  nodeBriefWireSchema,
   nodeDeltaPageSchema,
   nodeListWireSchema,
   nodeSnapshotSchema,
@@ -38,6 +40,7 @@ import {
   type FacetVocabularyEntry,
   type Health,
   type Node,
+  type NodeBriefDecoded,
   type NodeDeltaPage,
   type NodeFacet,
   type NodeKind,
@@ -187,6 +190,34 @@ export class LatticeClient {
         { query: { depth: options.depth, includeArchived: options.includeArchived } },
       );
       return response.data.nodes.map((entry) => ({ ...entry, node: decodeNode(entry.node) }));
+    },
+
+    /**
+     * Everything needed to act on a node, in one read (§8.4).
+     *
+     * The same computation the MCP `node_brief` tool returns, because it is one service method
+     * in `packages/core` and both surfaces are serialisations of it. A client that renders a node
+     * page wants this rather than five requests it then has to stitch: objective, state, facets,
+     * children rolled up by category, live blockers, recent activity, and the `event.seq` the
+     * whole thing was taken at.
+     */
+    brief: async (
+      ref: NodeRefLike,
+      options: { activityLimit?: number; notableLimit?: number; includeArchived?: boolean } = {},
+    ): Promise<NodeBriefDecoded> => {
+      const response = await this.http.request(
+        'GET',
+        `/nodes/${refSegment(ref)}/brief`,
+        nodeBriefWireSchema,
+        {
+          query: {
+            activityLimit: options.activityLimit,
+            notableLimit: options.notableLimit,
+            includeArchived: options.includeArchived,
+          },
+        },
+      );
+      return decodeNodeBrief(response.data);
     },
 
     create: async (

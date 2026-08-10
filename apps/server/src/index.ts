@@ -2,7 +2,9 @@ import { buildServer } from './app.js';
 
 export { buildServer, type BuildServerOptions, type LatticeServer } from './app.js';
 export { loadConfig, type ServerConfig } from './config.js';
-export { createAuthenticator, issueToken, revokeToken, hashToken } from './auth.js';
+export { createAuthenticator, extractBearer } from './auth.js';
+/** Re-exported for convenience; the implementation lives in `packages/core/src/tokens.ts`. */
+export { hashToken, issueToken, revokeToken, verifyToken } from '@lattice/core';
 export { EventBus, type EventEnvelope } from './realtime/bus.js';
 export { WebSocketHub } from './realtime/ws.js';
 export {

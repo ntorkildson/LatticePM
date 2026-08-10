@@ -32,12 +32,7 @@ import {
 import { allowAllAuthenticated, type Authorizer } from './authorize.js';
 import { getNodeBrief, type NodeBrief, type NodeBriefOptions } from './brief.js';
 import { authorize, type OperationContext } from './context.js';
-import {
-  queryNodes,
-  type NodeQueryClause,
-  type NodeQueryOptions,
-  type NodeQueryResult,
-} from './query.js';
+import { readNodeCorpus, type NodeCorpus } from './corpus.js';
 import {
   createEdge,
   deleteEdge,
@@ -177,15 +172,14 @@ export class LatticeService {
   }
 
   /**
-   * A structured node query. Not a search engine: `@lattice/search` owns the language, the
-   * parser, and the ranking, and this is the read a provider runs once it has an AST.
+   * The whole node corpus and the `event.seq` it was read at, for a search index (§6.3).
+   *
+   * Not a query: it takes no filter and returns everything, because the thing that filters is
+   * `@lattice/search` and it does so over documents, not over SQL. Authorised as an ordinary
+   * read, so an index built from it inherits the same door every other read passes through.
    */
-  async queryNodes(
-    principal: Principal,
-    clauses: readonly NodeQueryClause[],
-    options?: NodeQueryOptions,
-  ): Promise<NodeQueryResult> {
-    return queryNodes(this.context(principal), clauses, options ?? {});
+  async readNodeCorpus(principal: Principal): Promise<NodeCorpus> {
+    return readNodeCorpus(this.context(principal));
   }
 
   // -------------------------------------------------------------------------

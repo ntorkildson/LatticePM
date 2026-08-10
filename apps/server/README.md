@@ -58,6 +58,7 @@ two are unambiguous.
 | `POST`           | `/nodes/:ref/rename`      | Title-only, or a slug change (which is a move).               |
 | `POST`           | `/nodes/:ref/archive`     | Soft archive, subtree-aware.                                  |
 | `GET`            | `/nodes/:ref/tree`        | `?depth=` with per-node `rollup` and `childCount`.            |
+| `GET`            | `/nodes/:ref/brief`       | The §8.4 orienting read: state, facets, blockers, activity.   |
 | `GET`            | `/nodes/:ref/children`    | Direct children in sort-key order.                            |
 | `GET/PUT/DELETE` | `/nodes/:ref/facets`      | Authored facets on a node.                                    |
 | `GET`            | `/nodes/:ref/edges`       | `?kind=&direction=in\|out\|both`.                             |
@@ -93,6 +94,16 @@ a lookup table in `src/errors.ts`.
 rule about _this node's workflow_ rejected it. A client acts on that difference — one is a bug,
 the other is a prompt to reload the workflow and show the user the states that do exist, which
 the error's `details.validStates` lists.
+
+### Tokens
+
+Minting, hashing, and verification live in `packages/core/src/tokens.ts`, not here. They moved
+when `apps/mcp` landed and needed the same three things: §8.1's scoped API token is one
+credential, the same row hashed the same way, and a security primitive that exists twice is one
+that gets improved once. What stays in `src/auth.ts` is the HTTP part — pulling the credential out
+of an `Authorization` header or a `?token=` parameter, and turning a refusal into a `401` with the
+standard error envelope. Only the digest is ever stored (§7.5); the plaintext is printed once by
+`pnpm --filter @lattice/server token` and nothing can read it back.
 
 ### Idempotency
 

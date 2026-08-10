@@ -246,6 +246,69 @@ describe('node endpoints', () => {
     expect(await h.client.nodes.children('Game', { includeArchived: true })).toHaveLength(1);
   });
 
+  it('answers the whole brief in one read, the same computation MCP serves', async () => {
+    // §8.4's orienting read. It lives in `packages/core` — `getNodeBrief` — so that the MCP
+    // `node_brief` tool and this route are two serialisations of one function rather than two
+    // implementations of one idea. An agent that can see something a human cannot is a bug.
+    const { inventoryId } = await seedTree();
+    await h.client.nodes.patch('Game.Inventory', {
+      objective: 'Ship a grid inventory good enough for the vertical slice.',
+      assigneeId: h.nate.id,
+      state: 'active',
+    });
+    await h.client.nodes.create({
+      parent: { id: inventoryId },
+      title: 'Persistence',
+      slug: 'Persistence',
+      kind: 'task',
+    });
+    await h.client.nodes.patch('Game.Inventory.UI', { state: 'blocked' });
+    const blocker = await h.client.nodes.create({
+      title: 'Pipeline',
+      slug: 'Pipeline',
+      kind: 'area',
+    });
+    await h.client.edges.create({
+      kind: 'blocks',
+      src: { id: blocker.node.id },
+      dst: { path: 'Game.Inventory' },
+      note: 'needs the importer',
+    });
+
+    const brief = await h.client.nodes.brief('Game.Inventory');
+
+    expect(brief.node.path).toBe('Game.Inventory');
+    expect(brief.state).toMatchObject({ key: 'active', category: 'active', workflow: 'basic' });
+    expect(brief.assignee?.handle).toBe('nate');
+    expect(brief.parent?.path).toBe('Game');
+    expect(brief.children.count).toBe(2);
+    expect(brief.children.byCategory).toMatchObject({ blocked: 1, open: 1, total: 2 });
+    // Blocked first: worst news first, and it is the child a reader has to see.
+    expect(brief.children.notable[0]?.path).toBe('Game.Inventory.UI');
+    expect(brief.descendants.total).toBe(2);
+    expect(brief.blockers).toHaveLength(1);
+    expect(brief.blockers[0]).toMatchObject({ path: 'Pipeline', note: 'needs the importer' });
+    expect(brief.activity.recent.length).toBeGreaterThan(0);
+    // The two fields that need a codec at all: a bigint cursor and Date timestamps.
+    expect(typeof brief.cursor).toBe('bigint');
+    expect(brief.activity.recent[0]?.seq).toEqual(expect.any(BigInt));
+    expect(brief.activity.lastEventAt).toBeInstanceOf(Date);
+
+    const response = await raw(h, 'GET', '/nodes/Game.Inventory/brief?activityLimit=1');
+    expect(response.status).toBe(200);
+    expect(response.headers.get('lattice-node-id')).toBe(brief.node.id);
+    // On the wire the cursor is a decimal string, not a JSON number: it is an `event.seq` and a
+    // number loses precision at 2^53.
+    expect((response.body as { cursor: unknown }).cursor).toEqual(expect.any(String));
+    expect((response.body as { activity: { recent: unknown[] } }).activity.recent).toHaveLength(1);
+  });
+
+  it('answers 404 for a brief of a node that does not exist', async () => {
+    const response = await raw(h, 'GET', '/nodes/Nope.Missing/brief');
+    expect(response.status).toBe(404);
+    expect(response.body).toMatchObject({ error: { code: 'not_found' } });
+  });
+
   it('rejects a reference that is neither a uuid nor a path with 400', async () => {
     const response = await raw(h, 'GET', '/nodes/not%20a%20path');
     expect(response.status).toBe(400);

@@ -4,7 +4,7 @@ import { ensurePrincipal } from '@lattice/core';
 import type { Principal } from '@lattice/schema';
 import { LatticeClient } from '@lattice/sdk';
 import { buildServer, type LatticeServer } from '../../src/app.js';
-import { issueToken } from '../../src/auth.js';
+import { issueToken } from '@lattice/core';
 import type { BuildServerOptions } from '../../src/app.js';
 import { testDatabaseUrl } from './config.js';
 

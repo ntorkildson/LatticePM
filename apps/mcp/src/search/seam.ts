@@ -1,85 +1,72 @@
-import type { Query, SearchResult } from '@lattice/schema';
+import type { Query, QueryOptions, ResultBatch, SearchProvider } from '@lattice/search';
 
 /**
- * THE SEARCH SEAM.
+ * THE SEARCH SEAM — now closed.
  *
- * Byte-for-byte the same interface as `apps/server/src/search-seam.ts`, which is byte-for-byte
- * §6.1. `@lattice/search` is being built on another branch and is not in this worktree, so both
- * adapters state the shape they are written against and inject an implementation. When the real
- * package lands, both delete their stand-in, add the dependency, and pass the real provider in —
- * the tools, the resources, and the response shapes do not change.
+ * This file used to declare a `SearchProvider` interface by hand and ship an interim parser and
+ * an interim provider beside it, because `@lattice/search` was being built on another branch and
+ * could not be depended on. It is built, it is merged, and the stand-ins are deleted.
  *
- * The duplication between the two files is deliberate and temporary. An MCP adapter that imports
- * from the HTTP adapter is the loop §7.1 forbids, and inventing a shared package for an
- * interface that is about to be deleted would be worse than copying twenty lines.
+ * They had to go rather than be left running. Two parsers in one repository is not redundancy,
+ * it is two query languages, and they had already disagreed: the interim parser read `is:open`
+ * as "not done and not dropped", while `@lattice/search`, the HTTP server, the docs, and the
+ * README read it as the `open` category with the union spelled `is:live`. An agent that learned
+ * the language from `lattice://query-reference` and pasted a query into the web client would
+ * have got a different answer from the same string. That is the exact failure §6.1's "one search
+ * module" rule exists to prevent, and the only fix is one parser.
  *
- * The rule that keeps this seam honest: **a provider that cannot express a clause says so.** It
- * does not drop the clause and return a wider result set, and it does not silently narrow. §6.1
- * is explicit about this, and it matters most for agents, who cannot see that the answer is
- * wrong.
+ * What this file still owns is the small amount of vocabulary the MCP tools are written against:
+ *
+ *   1. **`SearchEngine`** — the one method the `search` tool calls. `SearchService` from
+ *      `@lattice/search` satisfies it structurally, and so does a stub in a test. The tool has no
+ *      business indexing, so the seam does not offer it.
+ *   2. **`QueryParser`** — the parser's shape, which returns diagnostics rather than throwing.
+ *
+ * Both are injectable through `createMcpServer({ search, parseQuery })`, which is how a test
+ * mounts a different corpus and how a deployment could mount a different engine. What must never
+ * come back is a query implementation in this directory.
  */
 
-export type ResultKind = 'node' | 'message';
+export type {
+  Capability,
+  NodeDoc,
+  Query,
+  QueryOptions,
+  ResultBatch,
+  ResultKind,
+  SearchDoc,
+  SearchProvider,
+  SearchResult,
+} from '@lattice/search';
 
-export interface SearchDoc {
-  kind: ResultKind;
-  id: string;
-  path: string | null;
-  title: string;
-  text: string;
-  fields: Record<string, string | string[]>;
+/** What the `search` tool needs from the search module. `SearchService` satisfies it. */
+export interface SearchEngine {
+  search(query: Query, options?: QueryOptions): AsyncIterable<ResultBatch>;
+  /**
+   * The mounted providers, when the engine can name them.
+   *
+   * `lattice://query-reference` generates its "what works on this server today" section from
+   * `capabilities()`, so the answer is a property of the deployment rather than a paragraph
+   * somebody has to remember to update.
+   */
+  readonly providers?: readonly SearchProvider[];
 }
-
-export interface QueryOptions {
-  limit: number;
-  cursor?: string;
-  kinds?: ReadonlySet<ResultKind>;
-}
-
-export interface ResultBatch {
-  providerId: string;
-  results: SearchResult[];
-  exhausted: boolean;
-  /** Total matches, when the provider knows it. Used for "showing 20 of 138". */
-  total?: number;
-  /** The cursor to pass back for the next batch, when there is one. */
-  nextCursor?: string;
-}
-
-/** §6.1, verbatim in shape. `query` is an async iterable so results can stream progressively. */
-export interface SearchProvider {
-  readonly id: string;
-  readonly kinds: ReadonlySet<ResultKind>;
-
-  index(docs: AsyncIterable<SearchDoc>): Promise<void>;
-  upsert(docs: SearchDoc[]): Promise<void>;
-  delete(ids: string[]): Promise<void>;
-
-  query(q: Query, opts: QueryOptions): AsyncIterable<ResultBatch>;
-}
-
-/** Parses user text into the §6.4 AST. Owned by `@lattice/search`; injected the same way. */
-export type QueryParser = (text: string) => Query;
 
 /**
- * Raised by a provider for a clause it cannot evaluate.
+ * Parses user text into the §6.4 AST.
  *
- * Deliberately not a `ValidationError`: the query is valid, the language is the language, and
- * this particular provider is the thing that is short. The message says so, and names what it
- * *can* do, so an agent rewrites the query instead of concluding the tree is empty.
+ * Returns diagnostics rather than throwing, which is the contract and not an implementation
+ * detail: a query with one bad term still parses, minus that term. The MCP `search` tool then
+ * refuses it anyway — see the comment there — because for an agent a silently widened query is
+ * indistinguishable from an answer.
  */
-export class UnsupportedClauseError extends Error {
-  readonly clauses: string[];
-  readonly supported: string[];
-
-  constructor(clauses: string[], supported: string[]) {
-    super(
-      `this search provider cannot evaluate: ${clauses.join(', ')}. ` +
-        `It supports: ${supported.join(', ')}. Read lattice://query-reference for the full language ` +
-        `and for which parts are live today.`,
-    );
-    this.name = 'UnsupportedClauseError';
-    this.clauses = clauses;
-    this.supported = supported;
-  }
-}
+export type QueryParser = (text: string) => {
+  query: Query;
+  errors: readonly {
+    code: string;
+    message: string;
+    start: number;
+    end: number;
+    hint?: string;
+  }[];
+};
