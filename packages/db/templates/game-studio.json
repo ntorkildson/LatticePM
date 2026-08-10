@@ -1,0 +1,150 @@
+{
+  "name": "game-studio",
+  "description": "An OPTIONAL starting point, not a default. Nothing applies this for you and nothing in Lattice assumes it. It exists so a new install has something to react to — most studios will keep two or three of these branches, rename the rest, and delete the ones that do not match how they talk about their work. Read docs/taxonomy.md before deciding what belongs here versus in a facet.",
+  "workflows": [
+    {
+      "key": "audio-asset",
+      "label": "Audio asset",
+      "enforceTransitions": false,
+      "states": [
+        { "key": "requested", "label": "Requested", "category": "open", "color": "#94a3b8" },
+        { "key": "recorded", "label": "Recorded", "category": "active", "color": "#60a5fa" },
+        { "key": "implemented", "label": "Implemented", "category": "active", "color": "#3b82f6" },
+        { "key": "mixed", "label": "Mixed", "category": "done", "color": "#22c55e" },
+        { "key": "blocked", "label": "Blocked", "category": "blocked", "color": "#f97316" },
+        { "key": "dropped", "label": "Dropped", "category": "dropped", "color": "#6b7280" }
+      ],
+      "transitions": [
+        ["requested", "recorded"],
+        ["recorded", "implemented"],
+        ["implemented", "mixed"]
+      ]
+    }
+  ],
+  "nodeKinds": [
+    { "key": "art-asset", "label": "Art asset", "workflow": "art-asset" },
+    { "key": "audio-asset", "label": "Audio asset", "workflow": "audio-asset" },
+    { "key": "epic", "label": "Epic", "workflow": "basic" }
+  ],
+  "facets": [
+    {
+      "key": "discipline",
+      "description": "Who does the work. A facet and never a path segment: every feature needs several disciplines, and promoting one to a level duplicates the branch under each.",
+      "multi": true,
+      "inheritable": true,
+      "values": [
+        { "value": "art", "label": "Art" },
+        { "value": "anim", "label": "Animation" },
+        { "value": "audio", "label": "Audio" },
+        { "value": "design", "label": "Design" },
+        { "value": "eng", "label": "Engineering" },
+        { "value": "tools", "label": "Tools" },
+        { "value": "production", "label": "Production" },
+        { "value": "marketing", "label": "Marketing" }
+      ]
+    },
+    {
+      "key": "platform",
+      "description": "Target hardware. Cuts across build, UI, and audio simultaneously.",
+      "multi": true,
+      "inheritable": true,
+      "values": [
+        { "value": "pc", "label": "PC" },
+        { "value": "switch", "label": "Nintendo Switch" },
+        { "value": "playstation", "label": "PlayStation" },
+        { "value": "xbox", "label": "Xbox" }
+      ]
+    },
+    {
+      "key": "milestone",
+      "description": "What ship-shaped deadline this belongs to. This is the mechanism that replaces sprints: a milestone facet plus a lens over it.",
+      "multi": false,
+      "inheritable": true,
+      "values": [
+        { "value": "prototype", "label": "Prototype" },
+        { "value": "vertical-slice", "label": "Vertical slice" },
+        { "value": "alpha", "label": "Alpha" },
+        { "value": "beta", "label": "Beta" },
+        { "value": "ship", "label": "Ship" }
+      ]
+    },
+    {
+      "key": "system",
+      "description": "Which cross-cutting system the work belongs to, when that is not the same as where it lives.",
+      "multi": true,
+      "inheritable": true,
+      "values": [
+        { "value": "ui", "label": "UI" },
+        { "value": "save", "label": "Save/load" },
+        { "value": "input", "label": "Input" },
+        { "value": "localization", "label": "Localization" }
+      ]
+    },
+    {
+      "key": "risk",
+      "description": "How likely this is to go badly. Useful to lens on before a milestone.",
+      "multi": false,
+      "inheritable": false,
+      "values": [
+        { "value": "low", "label": "Low" },
+        { "value": "medium", "label": "Medium" },
+        { "value": "high", "label": "High" }
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "path": "Game",
+      "title": "Game",
+      "kind": "area",
+      "objective": "Everything a player encounters.",
+      "facets": []
+    },
+    { "path": "Game.Inventory", "title": "Inventory", "kind": "feature", "facets": [] },
+    {
+      "path": "Game.Inventory.UI",
+      "title": "Inventory UI",
+      "kind": "feature",
+      "facets": ["system:ui"]
+    },
+    {
+      "path": "Game.Inventory.Persistence",
+      "title": "Inventory persistence",
+      "kind": "feature",
+      "facets": ["discipline:eng", "risk:high"]
+    },
+    { "path": "Game.Combat", "title": "Combat", "kind": "feature", "facets": [] },
+    { "path": "Game.Combat.Melee", "title": "Melee", "kind": "feature", "facets": [] },
+    {
+      "path": "Game.Combat.HUD",
+      "title": "Combat HUD",
+      "kind": "feature",
+      "facets": ["system:ui"]
+    },
+    {
+      "path": "Tech",
+      "title": "Tech",
+      "kind": "area",
+      "objective": "Engine, tools, pipeline, build, infrastructure.",
+      "facets": []
+    },
+    { "path": "Tech.Build", "title": "Build", "kind": "area", "facets": ["discipline:eng"] },
+    { "path": "Tech.Build.CI", "title": "Continuous integration", "kind": "task", "facets": [] },
+    {
+      "path": "Tech.Pipeline",
+      "title": "Pipeline",
+      "kind": "area",
+      "facets": ["discipline:tools"]
+    },
+    { "path": "Tech.Pipeline.AssetImport", "title": "Asset import", "kind": "task", "facets": [] },
+    {
+      "path": "Ops",
+      "title": "Ops",
+      "kind": "area",
+      "objective": "Studio, release, publishing, community.",
+      "facets": []
+    },
+    { "path": "Ops.Release", "title": "Release", "kind": "area", "facets": [] },
+    { "path": "Ops.Release.Steam", "title": "Steam", "kind": "feature", "facets": ["platform:pc"] }
+  ]
+}
