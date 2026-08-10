@@ -5,3 +5,4 @@ export * from './facet.js';
 export * from './edge.js';
 export * from './event.js';
 export * from './template.js';
+export * from './vcs.js';
