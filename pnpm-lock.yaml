@@ -112,6 +112,22 @@ importers:
 
   packages/search: {}
 
+  packages/vcs:
+    dependencies:
+      '@lattice/schema':
+        specifier: workspace:*
+        version: link:../schema
+      zod:
+        specifier: ^3.25.76
+        version: 3.25.76
+    devDependencies:
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.7(@types/node@22.20.1)(tsx@4.23.12)
+
   plugins/git: {}
 
   plugins/perforce: {}
