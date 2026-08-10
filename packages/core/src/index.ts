@@ -43,6 +43,24 @@ export {
 
 export { patchNode, type PatchedNode } from './patch.js';
 
+export {
+  getNodeBrief,
+  type BriefChild,
+  type BriefEdgeRef,
+  type BriefEvent,
+  type BriefNodeRef,
+  type BriefState,
+  type NodeBrief,
+  type NodeBriefOptions,
+} from './brief.js';
+
+export {
+  queryNodes,
+  type NodeQueryClause,
+  type NodeQueryOptions,
+  type NodeQueryResult,
+} from './query.js';
+
 export { listFacets, removeFacet, setFacet, type FacetChange } from './facets.js';
 export {
   createEdge,
