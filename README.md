@@ -1,7 +1,11 @@
 # Lattice
 
-Hierarchical task management for a small game studio, where every unit of work is also a place
-you can talk in, and where humans and agents reach the system through the same surface.
+Lattice is hierarchical task management for a small game studio: one tree of work in one Postgres
+database, where every unit of work is also a place you can talk in. The API is the product — the
+web client, the MCP server for agents, and every future integration are clients of the same
+service layer, so an agent cannot do anything a person cannot. This repository is Milestone 1:
+the schema, the domain service, the HTTP and WebSocket API, the search module, the typed SDK, the
+web client, and the MCP server.
 
 The bet is that three questions get three mechanisms and no mechanism answers two:
 
@@ -14,43 +18,24 @@ you have to physically move work into. Decompose them and a sprint is a `milesto
 saved query, a board is a saved query with a `group_by`, and an epic is just a node with children.
 None of those need a schema change, which matters when the container will be wrong within a month.
 
-Persistence is one Postgres database. The API is the product: the web client, the CLI, the MCP
-server, and future engine plugins are all clients of the same service layer.
+What Milestone 1 does and does not deliver, criterion by criterion, is in
+[`docs/milestone-1.md`](docs/milestone-1.md).
 
-## Status
+## Prerequisites
 
-**Milestone 1.** Every package below has code and a test suite. `apps/web` is in progress on
-another branch; `packages/cli` and `plugins/*` are manifests and nothing else.
+- **Node 22 or newer** (`node -v`) — the repo is ESM throughout and runs TypeScript directly
+  through `tsx`.
+- **pnpm 10** (`corepack enable pnpm`, or see <https://pnpm.io/installation>). This is a pnpm
+  workspace; npm and yarn will not resolve the `workspace:*` links.
+- **Postgres 16**, with the `ltree` and `pg_trgm` extensions available. `docker compose up -d`
+  below provides one; the migrations create the extensions themselves.
+- **Chromium for Playwright**, only if you want to run the end-to-end suite:
+  `pnpm --filter @lattice/web exec playwright install chromium`.
 
-- `packages/schema` — the Zod vocabulary every layer shares: domain shapes, the wire shapes, and
-  the codecs between them. `Date` and `bigint` are encoded in exactly one place, and the OpenAPI
-  document is generated from these schemas rather than described beside them.
-- `packages/db` — Drizzle schema, the SQL migration chain, and starter templates. ltree paths,
-  the three-column facet foreign key, the `NOTIFY` trigger on `event`, and the `api_token` table.
-- `packages/core` — the domain service. Nodes, channels, moves, aliases, states, facets, edges,
-  events, the registry, templates, permissions, the §8.4 node brief, the node corpus a search
-  index reads, and API-token minting and verification. No transport, enforced by eslint.
-- `packages/search` — the query language and the search module: one parser, one AST,
-  `LocalNodeProvider` over an in-memory corpus, `PgMessageProvider` over `tsvector` and
-  `pg_trgm`, snapshot sync, and the ranking model with its score components.
-- `packages/sdk` — the typed HTTP client, with reconnecting WebSocket subscriptions.
-- `packages/vcs` — the version-control provider seam: path rules, commit linkage, and an
-  in-memory provider, ahead of the Git and Perforce plugins.
-- `apps/server` — Fastify. Every M1 route, the WebSocket with replay-from-cursor, bearer auth,
-  idempotency keys, the generated OpenAPI document, and the node-corpus snapshot and delta feed.
-- `apps/mcp` — the MCP server, over stdio and Streamable HTTP. `tree`, `node_get`, `node_brief`,
-  `node_create`, `search`, `changelog`, plus the registry, node, and query-language resources. A
-  sibling of `apps/server`, not a client of it: it calls `packages/core` directly, never HTTP.
+There is no in-memory or SQLite substitute anywhere, including in the tests. The parts most worth
+testing are ltree path rewriting, a three-column foreign key, and two triggers.
 
-Two rules hold the shape together and are worth stating on the way in. **`packages/core` imports
-no transport**, enforced by an eslint rule rather than by discipline. **There is one search
-module**: nothing outside `packages/search` parses a query or decides what matches, which is why
-the search box, `GET /search`, and the MCP `search` tool cannot answer the same string
-differently.
-
-## Running it
-
-Requires **Node 22** and **pnpm 10**.
+## Getting it running
 
 ```bash
 pnpm install
@@ -62,37 +47,108 @@ export DATABASE_URL=postgres://lattice:lattice@127.0.0.1:5433/lattice
 pnpm db:migrate
 ```
 
-That gives you a migrated, **empty** database — no tree, no roots, no facet vocabulary. If you
-want something to look at:
+Port 5433 so this never fights a system Postgres on 5432. If you would rather point at a Postgres
+you already have, set `DATABASE_URL` to it and skip the compose step — nothing else assumes the
+container.
+
+That gives you a migrated and **empty** database: no tree, no roots, no facet vocabulary. That is
+deliberate (`docs/decisions.md`, D1 — your taxonomy is yours), but it does mean there is nothing
+to look at yet. To seed a sample studio:
 
 ```bash
 pnpm db:template --list
-pnpm db:template game-studio --dry-run
+pnpm db:template game-studio --dry-run   # prints the 15 nodes it would create
 pnpm db:template game-studio
 ```
 
-Templates are optional data, not defaults. See [`packages/db/templates/README.md`](packages/db/templates/README.md).
+Templates are optional data, not defaults; nothing applies one for you and no code assumes one was
+applied. See [`packages/db/templates/README.md`](packages/db/templates/README.md).
 
-### Tests
+`pnpm db:reset` drops the schema and re-migrates, for when you want to start over.
 
-The suite runs against a real Postgres — there is no in-memory substitute, because the parts most
-worth testing are ltree path rewriting, a three-column foreign key, and two triggers.
+### The API server
+
+```bash
+export DATABASE_URL=postgres://lattice:lattice@127.0.0.1:5433/lattice
+pnpm --filter @lattice/server token -- --handle you --name laptop   # prints a token once
+export LATTICE_TOKEN=lat_...
+
+pnpm --filter @lattice/server dev     # watch mode, or `start` for a single run
+```
+
+On <http://127.0.0.1:4000>: `/health`, `/docs` for a browsable OpenAPI rendering, `/openapi.json`
+for the document itself, and `/ws` for the event socket. Every other route wants
+`Authorization: Bearer <token>`.
+
+Only the token's hash is stored, so it is shown exactly once. For local poking,
+`LATTICE_AUTH_MODE=dev` treats unauthenticated requests as a principal created on demand; it warns
+on every start and is never appropriate off a laptop. Full route table, error mapping,
+idempotency, and realtime semantics: [`apps/server/README.md`](apps/server/README.md).
+
+### The web client
+
+```bash
+pnpm --filter @lattice/web dev
+```
+
+On <http://127.0.0.1:5173>. Paste the token into the sign-in gate, or take the "continue without a
+token (dev mode)" door if the server is running with `LATTICE_AUTH_MODE=dev`. The API address is
+resolved at runtime rather than baked
+into the bundle — `?api=http://host:port` wins, then whatever was stored last, then
+`VITE_LATTICE_API`, then `http://127.0.0.1:4000` — so one build can point at any server.
+[`apps/web/README.md`](apps/web/README.md).
+
+### The MCP server
+
+```bash
+export DATABASE_URL=postgres://lattice:lattice@127.0.0.1:5433/lattice
+export LATTICE_MCP_TOKEN=lat_...       # the same kind of token, from the same script
+pnpm --filter @lattice/mcp start       # stdio, which is what MCP clients expect
+```
+
+`LATTICE_MCP_TRANSPORT=http` serves Streamable HTTP on <http://127.0.0.1:4100/mcp> instead, which
+is the easier one to poke with `curl`. It calls `packages/core` directly — it is a sibling of the
+HTTP server, not a client of it. Tools, resources, and how to register it with Claude Code or
+Claude Desktop: [`apps/mcp/README.md`](apps/mcp/README.md).
+
+## Tests
+
+Everything runs against a real Postgres. Four suites each drop, create, and migrate their own
+database on every run, so "the migrations apply cleanly to an empty Postgres" is re-proved
+continuously rather than assumed.
 
 ```bash
 export TEST_DATABASE_URL=postgres://lattice:lattice@127.0.0.1:5433/lattice_test
-pnpm test
+pnpm test              # 688 tests: vcs, search, core, server, mcp, web
 ```
 
-The test database is dropped, recreated, and migrated on every run, so "migrations apply cleanly
-to an empty Postgres" is re-checked continuously rather than assumed. Details and alternative
-setups: [`packages/core/test/README.md`](packages/core/test/README.md).
+One variable configures the whole workspace. Each suite substitutes its own database name into it
+— `lattice_test`, `lattice_api_test`, `lattice_mcp_test`, `lattice_search_test` — because they run
+concurrently and each one drops what it is pointed at. Override an individual suite with
+`API_TEST_DATABASE_URL`, `MCP_TEST_DATABASE_URL`, or `SEARCH_TEST_DATABASE_URL`.
+
+The end-to-end suite is separate, because it needs a browser:
+
+```bash
+pnpm --filter @lattice/web exec playwright install chromium    # once
+export WEB_E2E_DATABASE_URL=postgres://lattice:lattice@127.0.0.1:5433/lattice_web_e2e
+pnpm --filter @lattice/web e2e                                 # 5 tests
+```
+
+It starts its own API on port 4010 and serves a production build on 4173, both torn down with it.
+The five specs are the Milestone 1 acceptance criteria driven through a real Chromium, plus the
+screenshots in `docs/screenshots/` — which that run regenerates, so expect them in `git status`
+afterwards.
+
+Individual suites: `pnpm --filter @lattice/core test`, `--filter @lattice/server test`, and so on.
 
 ### Everything else
 
 ```bash
 pnpm typecheck        # tsc --noEmit across every package
-pnpm lint             # eslint, including the core-imports-no-transport boundary rule
-pnpm format           # prettier
+pnpm lint             # eslint, including the core-imports-no-transport boundary
+pnpm format:check     # prettier
+pnpm build            # tsc for packages/*; the apps run from source through tsx
 ```
 
 ## Layout
@@ -111,20 +167,43 @@ lattice/
 │   ├── search/           # The query language, the providers, and the ranking model
 │   ├── vcs/              # Provider seam for commit linkage, ahead of the plugins
 │   ├── sdk/              # Typed HTTP client used by web, cli, and integrations
-│   └── cli/              # Scoped-token CLI; another thin adapter over the SDK
+│   └── cli/              # Not built yet — a manifest and a README
 ├── plugins/
-│   ├── git/              # Post-M1: webhook ingest + path rules
-│   └── perforce/         # Post-M1: trigger + polling ingest
+│   ├── git/              # Not built yet — post-M1 webhook ingest + path rules
+│   └── perforce/         # Not built yet — post-M1 trigger + polling ingest
 └── docs/
+    ├── milestone-1.md    # What M1 delivers, what it does not, and the rough edges
+    ├── decisions.md      # Every divergence from the v1 design doc, and why
+    ├── api.md            # The API and SDK layers' divergences; a client contract
     ├── taxonomy.md       # How to decide between a level and a facet
-    └── workflows.md      # How states work, and how to define your own
+    ├── workflows.md      # How states work, and how to define your own
+    └── screenshots/      # Generated by the end-to-end run, not staged by hand
 ```
 
-**The rule that matters: `packages/core` imports no transport.** No Fastify, no MCP SDK, no
-request or response objects, no WebSocket. It takes a principal and plain arguments and returns
-plain data. This is enforced by an eslint rule in `eslint.config.js`, not by discipline, because
-discipline erodes under deadline. When core cannot import transport, the only place to put
-business logic is core, and every adapter is forced to stay a translation layer.
+Where the packages sit relative to each other:
+
+```
+schema  ← the shared Zod vocabulary; depends on zod alone, runs in a browser
+  ├── search   ← the query language, the providers, the ranking model; no driver
+  ├── db       ← Drizzle schema, SQL migrations, the pool
+  ├── sdk      ← the typed HTTP client and the reconnecting socket
+  ├── vcs      ← the commit-linkage provider seam
+  └── core     ← the domain service, over db and search
+        ├── apps/server   ← Fastify, WebSocket, OpenAPI
+        └── apps/mcp      ← MCP tools and resources
+
+apps/web depends on sdk, search, and schema — never on core, which pulls in
+Drizzle and pg and could not run in a browser if it wanted to.
+```
+
+Two rules hold the shape together. **`packages/core` imports no transport** — no Fastify, no MCP
+SDK, no request or response objects, no WebSocket. It takes a principal and plain arguments and
+returns plain data. That is enforced by a `no-restricted-imports` rule in `eslint.config.js`, not
+by discipline, because discipline erodes under deadline: when core cannot import transport, the
+only place to put business logic is core, and every adapter is forced to stay a translation layer.
+**There is one search module** — nothing outside `packages/search` parses a query or decides what
+matches, which is why the search box, `GET /search`, and the MCP `search` tool cannot answer the
+same string differently.
 
 ## The model in one page
 
@@ -137,7 +216,7 @@ a link. Old paths keep working forever through `path_alias`.
 
 Every node owns exactly one **channel**, created in the same transaction, with `channel.id =
 node.id`. There is nothing to keep in sync and no such thing as an orphan channel. (Chat itself is
-the next workstream; the table and the invariant exist now so they never have to be retrofitted.)
+a later milestone; the table and the invariant exist now so they never have to be retrofitted.)
 
 **Your taxonomy is yours.** Lattice ships no roots and seeds no tree. Multiple roots are normal,
 depth is not capped, and no code anywhere assumes a particular branch exists. See

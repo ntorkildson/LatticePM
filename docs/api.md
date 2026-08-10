@@ -2,7 +2,12 @@
 
 Workstreams 3 and 4 (HTTP API, OpenAPI, SDK, realtime). This file records what departs from the
 v1 design doc and what the previous workstream's handover got wrong, in the same spirit as
-[`decisions.md`](./decisions.md) — merge it into that file when the branches land together.
+[`decisions.md`](./decisions.md).
+
+It stays its own file now that the branches have landed, where the MCP layer's notes were folded
+into `decisions.md`. The difference is what the two are for: everything below is a claim about a
+wire format or a status code that a client has to hold, so this doubles as a contract for the
+people writing clients, and it is linked from the server and SDK READMEs as such.
 
 Practical documentation lives with the code: [`apps/server/README.md`](../apps/server/README.md)
 for the endpoints, auth, idempotency, and realtime; [`packages/sdk/README.md`](../packages/sdk/README.md)
@@ -117,6 +122,7 @@ applied and that re-running is a no-op.
   `GET /search/snapshot`, `GET /search/deltas`, and `nodeDelta` frames on `/ws`. Pass
   `search: null` to run without it. See `apps/server/README.md`.
 - MCP calls `packages/core` directly, as §7.1 requires — not back through HTTP, and not through
-  the SDK. It is built: see [`mcp.md`](./mcp.md) and `apps/mcp/README.md`. Bearer tokens are the
+  the SDK. It is built: see the MCP section of [`decisions.md`](./decisions.md) and
+  `apps/mcp/README.md`. Bearer tokens are the
   same credential on both adapters, and `hashToken`/`issueToken`/`verifyToken` now live in
   `packages/core/src/tokens.ts` so the two cannot disagree about which tokens are valid.
