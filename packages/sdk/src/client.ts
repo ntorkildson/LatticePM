@@ -6,6 +6,7 @@ import {
   decodeEvent,
   decodeNode,
   decodeNodeFacet,
+  decodePrincipal,
   edgeListWireSchema,
   eventAckWireSchema,
   eventPageWireSchema,
@@ -21,6 +22,8 @@ import {
   nodeListWireSchema,
   nodeSnapshotSchema,
   patchedNodeWireSchema,
+  principalListWireSchema,
+  principalWireSchema,
   resolvedNodeWireSchema,
   searchResponseSchema,
   subtreeWireSchema,
@@ -44,6 +47,7 @@ import {
   type NodeRef,
   type NodeSnapshot,
   type PatchNodeInput,
+  type Principal,
   type SearchResponse,
   type StateRollup,
   type UpdateWorkflowInput,
@@ -223,7 +227,7 @@ export class LatticeClient {
 
     move: async (
       ref: NodeRefLike,
-      input: { newParent?: NodeRef | null; newSlug?: string },
+      input: { newParent?: NodeRef | null; newSlug?: string; sortKey?: string },
       options?: RequestOptions,
     ): Promise<MoveResult> => {
       const response = await this.http.request(
@@ -265,6 +269,30 @@ export class LatticeClient {
         archived: response.data.archived,
         eventSeq: BigInt(response.data.eventSeq),
       };
+    },
+  };
+
+  // -------------------------------------------------------------------------
+  // Principals
+  // -------------------------------------------------------------------------
+
+  readonly principals = {
+    /**
+     * Who this credential is.
+     *
+     * The cheapest way to answer "is my token still good, and whose is it" without guessing from
+     * the status code of an unrelated call. A client in dev mode gets the dev principal back,
+     * which is how it can say so out loud rather than pretending it is signed in.
+     */
+    me: async (): Promise<Principal> => {
+      const response = await this.http.request('GET', '/principals/me', principalWireSchema);
+      return decodePrincipal(response.data);
+    },
+
+    /** The directory, for an assignee picker. Disabled principals included; filter them yourself. */
+    list: async (): Promise<Principal[]> => {
+      const response = await this.http.request('GET', '/principals', principalListWireSchema);
+      return response.data.principals.map(decodePrincipal);
     },
   };
 

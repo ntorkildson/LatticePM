@@ -56,3 +56,12 @@ export type {
 } from '@lattice/schema';
 
 export { STATE_CATEGORIES, LIVE_CATEGORIES, CLOSED_CATEGORIES } from '@lattice/schema';
+
+/**
+ * Sibling ordering, for a client that drags rows around.
+ *
+ * `sortKeyBetween(before, after)` gives the key for a drop position; pass it to `nodes.move()`.
+ * The same function the server uses to append a new last child, so a key computed in a browser
+ * and a key computed in Postgres are the same kind of thing.
+ */
+export { sortKeyAfter, sortKeyBefore, sortKeyBetween } from '@lattice/schema';

@@ -66,6 +66,7 @@ import {
   type MovedNode,
   type StateChange,
 } from './nodes.js';
+import { listPrincipals } from './principals.js';
 import { loadWorkflow, loadWorkflowByKey } from './workflows.js';
 import type { Workflow } from '@lattice/schema';
 
@@ -271,6 +272,17 @@ export class LatticeService {
   async createNodeKind(principal: Principal, input: unknown): Promise<NodeKind> {
     const parsed = createNodeKindInputSchema.parse(input);
     return this.transaction(principal, (ctx) => createNodeKind(ctx, parsed));
+  }
+
+  /**
+   * The principal directory.
+   *
+   * Assignment is by UUID and humans pick by name, so every client that can set an assignee
+   * needs this list. It is a read like any other and goes through the same authorization seam.
+   */
+  async listPrincipals(principal: Principal): Promise<Principal[]> {
+    authorize(this.context(principal), 'read', null);
+    return listPrincipals(this.#db);
   }
 
   async listFacetVocabulary(principal: Principal): Promise<FacetVocabularyEntry[]> {

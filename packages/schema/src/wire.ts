@@ -155,6 +155,14 @@ export function encodePrincipal(principal: Principal): PrincipalWire {
   };
 }
 
+export function decodePrincipal(wire: PrincipalWire): Principal {
+  return {
+    ...wire,
+    createdAt: decodeDate(wire.createdAt),
+    disabledAt: wire.disabledAt === null ? null : decodeDate(wire.disabledAt),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Write results
 // ---------------------------------------------------------------------------
@@ -215,6 +223,7 @@ export type EventAckWire = z.infer<typeof eventAckWireSchema>;
 
 export const facetListWireSchema = z.object({ facets: z.array(nodeFacetWireSchema) });
 export const edgeListWireSchema = z.object({ edges: z.array(edgeWireSchema) });
+export const principalListWireSchema = z.object({ principals: z.array(principalWireSchema) });
 export const workflowListWireSchema = z.object({ workflows: z.array(workflowSchema) });
 export const nodeKindListWireSchema = z.object({ nodeKinds: z.array(nodeKindSchema) });
 export const facetVocabularyWireSchema = z.object({

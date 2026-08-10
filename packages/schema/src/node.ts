@@ -69,11 +69,23 @@ export const moveNodeFieldsSchema = z.object({
   newParent: nodeRefSchema.nullable().optional(),
   /** The new last path segment. Omit to keep the current slug. */
   newSlug: slugSchema.optional(),
+  /**
+   * The node's new position among its siblings, as a fractional index.
+   *
+   * Compute it with `sortKeyBetween(before, after)` from the keys either side of the drop
+   * position. Omitted, the node keeps the key it has — which is what a plain reparent wants,
+   * since the key is only ever compared within one parent.
+   */
+  sortKey: z.string().min(1).max(255).optional(),
 });
 
-const MOVE_REQUIRES_A_CHANGE = 'moveNode requires newParent, newSlug, or both';
-const movesSomething = (input: { newParent?: unknown; newSlug?: unknown }): boolean =>
-  input.newParent !== undefined || input.newSlug !== undefined;
+const MOVE_REQUIRES_A_CHANGE = 'moveNode requires newParent, newSlug, or sortKey';
+const movesSomething = (input: {
+  newParent?: unknown;
+  newSlug?: unknown;
+  sortKey?: unknown;
+}): boolean =>
+  input.newParent !== undefined || input.newSlug !== undefined || input.sortKey !== undefined;
 
 /** The body of `POST /nodes/:ref/move`; the node comes from the URL. */
 export const moveNodeBodySchema = moveNodeFieldsSchema.refine(

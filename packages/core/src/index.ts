@@ -85,6 +85,7 @@ export {
   ensurePrincipal,
   getPrincipal,
   getPrincipalByHandle,
+  listPrincipals,
 } from './principals.js';
 
 export { applyTemplate, type ApplyTemplateResult } from './templates.js';

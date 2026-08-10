@@ -470,11 +470,43 @@ export async function moveNode(ctx: OperationContext, input: MoveNodeInput): Pro
 
   const fromPath = target.path;
   const toPath = childPath(newParent?.path ?? null, newSlug);
+  const newSortKey = input.sortKey ?? target.sortKey;
+  const reordered = newSortKey !== target.sortKey;
 
-  if (fromPath === toPath) {
+  if (fromPath === toPath && !reordered) {
     // Nothing changed. Writing an alias to itself and an event describing no change would both
     // be lies in the log, so this is a genuine no-op.
     return { node: target, fromPath, toPath, rewritten: 0, eventSeq: 0n };
+  }
+
+  if (fromPath === toPath) {
+    // A pure reorder among the same siblings. No path changes, so no alias, no subtree rewrite,
+    // and no slug collision to check — `sort_key` is only ever compared within one parent.
+    await exec
+      .update(node)
+      .set({ sortKey: newSortKey, updatedAt: sql`now()` })
+      .where(eq(node.id, target.id));
+
+    const [moved] = await exec.select().from(node).where(eq(node.id, target.id)).limit(1);
+    if (!moved) throw new Error(`node ${target.id} vanished during reorder`);
+
+    const seq = await appendEvent(exec, {
+      actorId: ctx.principal.id,
+      nodeId: target.id,
+      kind: 'node.moved',
+      payload: {
+        from_path: fromPath,
+        to_path: toPath,
+        from_parent_id: target.parentId,
+        to_parent_id: target.parentId,
+        renamed: false,
+        reparented: false,
+        reordered: true,
+        descendants_rewritten: 0,
+      },
+    });
+
+    return { node: rowToNode(moved), fromPath, toPath, rewritten: 0, eventSeq: seq };
   }
 
   const newParentId = newParent?.id ?? null;
@@ -513,7 +545,7 @@ export async function moveNode(ctx: OperationContext, input: MoveNodeInput): Pro
 
   await exec
     .update(node)
-    .set({ parentId: newParentId, slug: newSlug, updatedAt: sql`now()` })
+    .set({ parentId: newParentId, slug: newSlug, sortKey: newSortKey, updatedAt: sql`now()` })
     .where(eq(node.id, target.id));
 
   const [updated] = await exec.select().from(node).where(eq(node.id, target.id)).limit(1);
@@ -532,6 +564,7 @@ export async function moveNode(ctx: OperationContext, input: MoveNodeInput): Pro
       // — a UI toast, an integration that rewrites links — read this rather than diffing paths.
       renamed: newSlug !== target.slug,
       reparented: newParentId !== target.parentId,
+      reordered,
       descendants_rewritten: Math.max(rewritten - 1, 0),
     },
   });

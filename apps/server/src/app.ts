@@ -14,6 +14,7 @@ import { registerWebSocket, type WebSocketHub } from './realtime/ws.js';
 import { registerEdgeRoutes } from './routes/edges.js';
 import { registerEventRoutes } from './routes/events.js';
 import { registerNodeRoutes } from './routes/nodes.js';
+import { registerPrincipalRoutes } from './routes/principals.js';
 import { registerSearchRoutes } from './routes/search.js';
 import { registerSystemRoutes } from './routes/system.js';
 import { registerWorkflowRoutes } from './routes/workflows.js';
@@ -129,6 +130,7 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Lat
   const router = new Router(app, deps);
   registerSystemRoutes(router);
   registerNodeRoutes(router);
+  registerPrincipalRoutes(router);
   registerWorkflowRoutes(router);
   registerEdgeRoutes(router);
   registerEventRoutes(router);

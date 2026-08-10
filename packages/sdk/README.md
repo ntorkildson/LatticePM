@@ -100,15 +100,22 @@ use the `ws` package or a test double.
 
 ## Surface
 
-| Group       | Methods                                                                                    |
-| ----------- | ------------------------------------------------------------------------------------------ |
-| `nodes`     | `listRoots` `get` `getByPath` `children` `tree` `create` `patch` `move` `rename` `archive` |
-| `facets`    | `list` `set` `remove` `vocabulary` `createKey` `addValues`                                 |
-| `edges`     | `create` `delete` `listForNode`                                                            |
-| `workflows` | `list` `get` `create` `update`                                                             |
-| `nodeKinds` | `list` `create`                                                                            |
-| `events`    | `list`                                                                                     |
-| top level   | `health` `ready` `search` `searchSnapshot` `searchDeltas` `openApi` `subscribe` `setToken` |
+| Group        | Methods                                                                                    |
+| ------------ | ------------------------------------------------------------------------------------------ |
+| `nodes`      | `listRoots` `get` `getByPath` `children` `tree` `create` `patch` `move` `rename` `archive` |
+| `principals` | `me` `list`                                                                                |
+| `facets`     | `list` `set` `remove` `vocabulary` `createKey` `addValues`                                 |
+| `edges`      | `create` `delete` `listForNode`                                                            |
+| `workflows`  | `list` `get` `create` `update`                                                             |
+| `nodeKinds`  | `list` `create`                                                                            |
+| `events`     | `list`                                                                                     |
+| top level    | `health` `ready` `search` `searchSnapshot` `searchDeltas` `openApi` `subscribe` `setToken` |
+
+`nodes.move()` also takes a `sortKey`, which is where a dragged row goes among its siblings.
+Compute it with `sortKeyBetween(keyAbove, keyBelow)`, exported from this package — the same
+fractional-index function the server uses to append a new last child, so a key a browser
+computes and a key Postgres computes are the same kind of value. A move with only a `sortKey` is
+a reorder: no alias, no path rewrite.
 
 `search` runs the §6.4 query language server-side, over messages. A term the parser cannot
 understand is dropped and reported in `errors` rather than failing the request, so a typo narrows
