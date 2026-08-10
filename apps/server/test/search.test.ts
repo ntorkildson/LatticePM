@@ -57,6 +57,7 @@ async function seed(): Promise<{ mix: string; ui: string }> {
   });
 
   await h.client.facets.set({ id: mix.node.id }, { key: 'discipline', value: 'audio' });
+  await h.client.facets.set({ id: ui.node.id }, { key: 'discipline', value: 'art' });
 
   // Messages are written by the chat service, which does not exist yet (D3), so the fixtures go
   // in the way `packages/search`'s own suite writes them: straight into the table the provider
@@ -108,15 +109,25 @@ describe('GET /search', () => {
   });
 
   it('honours the field filters, not just free text', async () => {
-    await seed();
+    const ids = await seed();
 
     expect((await h.client.search('in:Game.Inventory')).results).toHaveLength(1);
     expect((await h.client.search('inven')).results).toHaveLength(1);
-    // Accepted and pushed into SQL, but matches nothing: `node.facets_resolved` is `{}` until
-    // facet resolution lands in M2 (see `packages/core/src/facets.ts`). Asserted rather than
-    // omitted, so the day resolution ships this line fails and says where to look.
-    expect((await h.client.search('facet:discipline=audio')).results).toHaveLength(0);
-    expect((await h.client.search('facet:discipline=audio')).errors).toEqual([]);
+    // A facet set through the API comes back through `GET /search`. This used to assert zero
+    // hits, because the message provider projected and filtered on `node.facets_resolved` — the
+    // inherited set, M2 work, `{}` on every row — while the node corpus had already moved to the
+    // direct facets from `node_facet`. `facet:discipline=art` therefore meant one thing on the
+    // client index and another over HTTP. It means the same thing on all three surfaces now.
+    const byAudio = await h.client.search('facet:discipline=audio');
+    expect(byAudio.errors).toEqual([]);
+    expect(byAudio.results.map((result) => result.channelId)).toEqual([ids.mix]);
+
+    const byArt = await h.client.search('facet:discipline=art');
+    expect(byArt.errors).toEqual([]);
+    expect(byArt.results.map((result) => result.channelId)).toEqual([ids.ui]);
+
+    // A registered value nobody carries still matches nothing, which is the other half of it.
+    expect((await h.client.search('facet:discipline=eng')).results).toHaveLength(0);
     // A literal substring, which a word tokenizer would miss — the point of the pg_trgm path.
     expect((await h.client.search('scroll')).results).toHaveLength(1);
     expect((await h.client.search('from:nate')).results).toHaveLength(2);

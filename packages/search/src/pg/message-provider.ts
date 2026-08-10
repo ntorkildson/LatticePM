@@ -11,7 +11,7 @@ import {
   type SearchResult,
 } from '../types.js';
 import { evaluateMessage, testMessage } from './message-match.js';
-import { Params, planQuery, type TextMode } from './sql.js';
+import { FACETS_COLUMN, FACETS_JOIN, Params, planQuery, type TextMode } from './sql.js';
 
 /**
  * Server-side message search over Postgres.
@@ -91,7 +91,7 @@ const SELECT = `
          n.state                                        AS state,
          n.state_category                               AS state_category,
          n.kind                                         AS node_kind,
-         n.facets_resolved                              AS facets,
+         ${FACETS_COLUMN}                               AS facets,
          assignee.handle                                AS assignee,
          n.objective                                    AS objective,
          (n.archived_at IS NOT NULL)                    AS archived,
@@ -101,7 +101,7 @@ const SELECT = `
     FROM message m
     JOIN node n            ON n.id = m.channel_id
     JOIN principal author  ON author.id = m.author_id
-    LEFT JOIN principal assignee ON assignee.id = n.assignee_id`;
+    LEFT JOIN principal assignee ON assignee.id = n.assignee_id${FACETS_JOIN}`;
 
 export class PgMessageProvider implements SearchProvider {
   readonly id: string;

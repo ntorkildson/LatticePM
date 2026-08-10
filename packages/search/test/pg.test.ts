@@ -75,7 +75,7 @@ beforeAll(async () => {
     title: 'Inventory UI',
     workflow: 'engineering',
     state: 'in_review',
-    facets: { system: ['ui'], milestone: ['vertical-slice'] },
+    facets: { system: ['ui'], milestone: ['vertical-slice'], discipline: ['art'] },
   });
   ids.build = await createNode(pool, {
     path: 'Tech.Build',
@@ -293,8 +293,25 @@ describe('field filters, pushed into SQL', () => {
   it('facets are matched with jsonb containment', async () => {
     expect(new Set(await texts('facet:discipline=audio'))).toEqual(new Set([ids.m1, ids.m2]));
     expect(await texts('facet:system=ui')).toEqual([ids.m3]);
-    expect(new Set(await texts('facet:discipline'))).toEqual(new Set([ids.m1, ids.m2]));
-    expect(await texts('facet:discipline=art')).toEqual([]);
+    expect(new Set(await texts('facet:discipline'))).toEqual(new Set([ids.m1, ids.m2, ids.m3]));
+  });
+
+  /**
+   * The regression this suite did not catch for a milestone.
+   *
+   * `Game.Inventory.UI` carries `discipline=art` in `node_facet`, and this asserted `[]` —
+   * because both the projection and the push-down read `node.facets_resolved`, the *inherited*
+   * set, which is M2 work and `{}` on every row. The node corpus had already been moved onto
+   * the direct facets, so the same filter meant two different things depending on whether the
+   * question arrived at the client index or at `GET /search`. The old fixture hid it by writing
+   * straight into `facets_resolved`, which nothing in production ever does.
+   */
+  it('matches a directly tagged node, not the empty resolved column', async () => {
+    expect(await texts('facet:discipline=art')).toEqual([ids.m3]);
+    // Multi-valued: the same node also carries `system=ui`, and either value matches.
+    expect(await texts('facet:discipline=art facet:system=ui')).toEqual([ids.m3]);
+    // A value nobody carries still matches nothing, which is the other half of the claim.
+    expect(await texts('facet:discipline=nonesuch')).toEqual([]);
   });
 
   it('from, class, decisions, threads, and dates', async () => {

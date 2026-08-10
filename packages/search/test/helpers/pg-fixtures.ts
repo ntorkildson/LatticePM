@@ -21,7 +21,9 @@ export async function connectFixture(): Promise<Fixture> {
 }
 
 export async function truncate(pool: pg.Pool): Promise<void> {
-  await pool.query('TRUNCATE message, edge, node_facet, channel, node, principal CASCADE');
+  await pool.query(
+    'TRUNCATE message, edge, node_facet, facet_value, facet_key, channel, node, principal CASCADE',
+  );
 }
 
 export async function createPrincipal(pool: pg.Pool, handle: string): Promise<string> {
@@ -38,6 +40,7 @@ export interface NodeFixture {
   kind?: string;
   workflow?: string;
   state?: string;
+  /** Written to `node_facet`, the table the provider reads — not to `facets_resolved`. */
   facets?: Record<string, string[]>;
   assignee?: string | null;
   objective?: string | null;
@@ -60,12 +63,12 @@ export async function createNode(pool: pg.Pool, fixture: NodeFixture): Promise<s
 
   const { rows } = await pool.query<{ id: string }>(
     `INSERT INTO node (parent_id, path, slug, title, kind, workflow_id, state, state_category,
-                       objective, progress, assignee_id, sort_key, facets_resolved, archived_at)
+                       objective, progress, assignee_id, sort_key, archived_at)
      SELECT (SELECT id FROM node WHERE path = $1::ltree),
             $2::ltree, $3, $4, $5,
             w.id, ws.key, ws.category,
-            $8, $9, $10, 'm', $11::jsonb,
-            CASE WHEN $12 THEN now() ELSE NULL END
+            $8, $9, $10, 'm',
+            CASE WHEN $11 THEN now() ELSE NULL END
        FROM workflow w
        JOIN workflow_state ws ON ws.workflow_id = w.id AND ws.key = $7
       WHERE w.key = $6
@@ -81,7 +84,6 @@ export async function createNode(pool: pg.Pool, fixture: NodeFixture): Promise<s
       fixture.objective ?? null,
       fixture.progress ?? null,
       fixture.assignee ?? null,
-      JSON.stringify(fixture.facets ?? {}),
       fixture.archived ?? false,
     ],
   );
@@ -90,6 +92,27 @@ export async function createNode(pool: pg.Pool, fixture: NodeFixture): Promise<s
     throw new Error(
       `could not create ${fixture.path}: no state '${state}' in workflow '${workflow}'`,
     );
+  }
+  // Facets are rows in `node_facet`, which is where a real tag lands and where both the corpus
+  // and this provider read them from. `facets_resolved` is left at its default `{}`: writing
+  // fixtures into that column is what let the provider's projection read an always-empty value
+  // for a whole milestone without a single test noticing.
+  // The vocabulary is registry-controlled (§8.3) and nothing is seeded by migration, so the key
+  // and value have to exist before a node can carry them — `node_facet` has a composite foreign
+  // key into `facet_value`. Registering here keeps the fixture a single call.
+  for (const [key, values] of Object.entries(fixture.facets ?? {})) {
+    await pool.query(`INSERT INTO facet_key (key) VALUES ($1) ON CONFLICT (key) DO NOTHING`, [key]);
+    for (const value of values) {
+      await pool.query(
+        `INSERT INTO facet_value (key, value) VALUES ($1, $2) ON CONFLICT (key, value) DO NOTHING`,
+        [key, value],
+      );
+      await pool.query(`INSERT INTO node_facet (node_id, key, value) VALUES ($1, $2, $3)`, [
+        id,
+        key,
+        value,
+      ]);
+    }
   }
   await pool.query('INSERT INTO channel (id) VALUES ($1)', [id]);
   return id;

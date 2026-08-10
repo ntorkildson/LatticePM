@@ -22,6 +22,39 @@ import { compileGlob } from '../glob.js';
  * `RegExp` itself (§6.1).
  */
 
+/**
+ * A node's facets, aggregated from `node_facet`.
+ *
+ * Not `node.facets_resolved`: that column is the *inherited* set, which is M2 work and is `{}`
+ * on every row today, so reading it made `facet:discipline=art` — the design's own example
+ * query — match nothing here while the same filter matched correctly through the node corpus.
+ * One filter meaning two different things depending on which surface asked is exactly the
+ * silent wrongness this planner exists to refuse, so both the projection and the push-down read
+ * the direct facets, matching `NODE_DOC_SELECT` in `@lattice/core`. Negated rows are excluded:
+ * a negation says the node does *not* carry the value. When inheritance lands, this join is
+ * what `facets_resolved` replaces.
+ *
+ * `LEFT JOIN LATERAL` rather than a grouped scan of the whole table, because this query already
+ * has a `node` row in hand and `node_facet`'s primary key leads with `node_id`.
+ */
+export const FACETS_JOIN = `
+    LEFT JOIN LATERAL (
+      SELECT jsonb_object_agg(grouped.key, grouped.values) AS facets
+        FROM (SELECT nf.key, jsonb_agg(nf.value ORDER BY nf.value) AS values
+                FROM node_facet nf
+               WHERE nf.node_id = n.id AND nf.negated = false
+               GROUP BY nf.key) grouped
+    ) facets ON true`;
+
+/**
+ * The expression that reads the join above.
+ *
+ * `coalesce` is load-bearing, not defensive: the lateral yields `NULL` for a node with no
+ * facets, and `NOT (NULL @> …)` is `NULL`, which would quietly drop untagged nodes from
+ * `-facet:system=ui`. An empty object keeps negation total, as it is on the client.
+ */
+export const FACETS_COLUMN = `coalesce(facets.facets, '{}'::jsonb)`;
+
 export class Params {
   readonly values: unknown[] = [];
 
@@ -161,10 +194,10 @@ function planField(query: Extract<Query, { op: 'field' }>, ctx: PlanContext): Pl
 
     case 'facet':
       if (query.cmp === 'exists') {
-        return { sql: `(n.facets_resolved ? ${p.add(query.key ?? '')})`, residual: null };
+        return { sql: `(${FACETS_COLUMN} ? ${p.add(query.key ?? '')})`, residual: null };
       }
       return {
-        sql: `(n.facets_resolved @> ${p.add(JSON.stringify({ [query.key ?? '']: [query.value] }))}::jsonb)`,
+        sql: `(${FACETS_COLUMN} @> ${p.add(JSON.stringify({ [query.key ?? '']: [query.value] }))}::jsonb)`,
         residual: null,
       };
 
@@ -226,7 +259,7 @@ function planHas(target: string, ctx: PlanContext): Plan {
     case 'progress':
       return { sql: '(n.progress IS NOT NULL)', residual: null };
     case 'facet':
-      return { sql: "(n.facets_resolved <> '{}'::jsonb)", residual: null };
+      return { sql: `(${FACETS_COLUMN} <> '{}'::jsonb)`, residual: null };
     case 'archived':
       return { sql: '(n.archived_at IS NOT NULL)', residual: null };
     case 'blocker':
