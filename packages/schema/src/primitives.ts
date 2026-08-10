@@ -8,10 +8,11 @@ import { z } from 'zod';
  * from this list, and that mapping is the only thing the rest of the system is allowed to
  * reason about generically.
  *
- * This is what makes cross-discipline querying possible. `is:open` has to mean something when
- * an art node is in `first_pass` and an engineering node is in `in_review`; the literal state
- * keys have nothing in common, the categories do. Progress rollups over a subtree use
- * categories only, never literal states, because a subtree spans disciplines by construction.
+ * This is what makes cross-discipline querying possible. "is it still live" has to mean
+ * something when an art node is in `first_pass` and an engineering node is in `in_review`; the
+ * literal state keys have nothing in common, the categories do. Progress rollups over a subtree
+ * use categories only, never literal states, because a subtree spans disciplines by
+ * construction.
  *
  * Do not add to this list without understanding that every rollup, filter, and badge in every
  * client is a consumer of it.
@@ -20,7 +21,15 @@ export const STATE_CATEGORIES = ['open', 'active', 'blocked', 'done', 'dropped']
 export const stateCategorySchema = z.enum(STATE_CATEGORIES);
 export type StateCategory = z.infer<typeof stateCategorySchema>;
 
-/** Categories that `is:open` matches — i.e. work that is still live. */
+/**
+ * Categories that `is:live` matches: work that has not left the board.
+ *
+ * Not `is:open`. `open` is one of the five categories above, and the query language resolves
+ * `is:<category>` to that category and nothing else — a filter named after a category that
+ * matched a different set would be a trap that costs somebody an afternoon. The design doc's
+ * §6.4 sketch writes `is:open` for "not done, not dropped"; that meaning is spelled `is:live`
+ * here, and this constant is its single definition. See `packages/search/README.md`.
+ */
 export const LIVE_CATEGORIES = [
   'open',
   'active',

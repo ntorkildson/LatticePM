@@ -68,13 +68,16 @@ state key that no workflow defines simply matches nothing; it is not an error.
 are defined once in `@lattice/schema`, and they are the only vocabulary any generic code may
 reason about. Passing a workflow state to `is:` is a diagnostic that points you at `state:`.
 
-One divergence from the design doc, deliberate and one line to reverse. §6.4 writes `is:open` as
-"not done, not dropped". Under D2 there is a category _named_ `open`, and a filter whose name is
-a category but whose meaning is a different set is a trap. So `is:open` means the `open`
-category, and the doc's intent is spelled `is:live` — which is exactly `LIVE_CATEGORIES` from
-`@lattice/schema`, so "still open" has one definition in the codebase. If the studio prefers the
-doc's reading, change the `is` filter in `src/parse/filters.ts` to expand `open` the way `live`
-expands.
+One divergence from the design doc, settled. §6.4 writes `is:open` as "not done, not dropped".
+Under D2 there is a category _named_ `open`, and a filter whose name is a category but whose
+meaning is a different set is a trap — `is:open` returning nodes in `blocked` is the kind of
+thing somebody debugs for an afternoon and then never trusts again. So the rule is the boring
+one: **`is:<category>` always means exactly that category**, for all five of them, and the doc's
+"not done, not dropped" is spelled `is:live`.
+
+`is:live` is exactly `LIVE_CATEGORIES` from `@lattice/schema`, and `is:closed` is exactly
+`CLOSED_CATEGORIES`, so "still live" has one definition in the codebase and the comment on that
+constant says the same thing this paragraph does.
 
 ### Things that are literal text, not syntax
 
@@ -92,7 +95,7 @@ instead, for callers such as lens compilation that want all or nothing.
 
 ```ts
 const { query, errors } = parseQuery('inven colour:red is:open');
-// query  → and(substr 'inven', stateCategory = open)
+// query  → and(substr 'inven', stateCategory = open)   ← the `open` category, not `live`
 // errors → [{ code: 'unknown-field', start: 6, end: 13, message: "unknown filter 'colour:'", hint: … }]
 ```
 

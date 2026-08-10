@@ -28,9 +28,9 @@ Every state maps to exactly one of five categories:
 This list is fixed, in the schema package and in a CHECK constraint, and it is the only state
 vocabulary any generic code may use.
 
-That is what makes cross-discipline questions answerable. `is:open` has to mean something when an
-art node is in `first_pass` and an engineering node is in `in_review`; the literal keys have
-nothing in common, the categories do. **Subtree progress rollups use categories only** — a subtree
+That is what makes cross-discipline questions answerable. "Is it still live" has to mean something
+when an art node is in `first_pass` and an engineering node is in `in_review`; the literal keys
+have nothing in common, the categories do. **Subtree progress rollups use categories only** — a subtree
 spans disciplines by construction, so counting literal states there would produce a histogram with
 one bar per discipline and no total.
 
@@ -39,7 +39,8 @@ Queries can use either:
 ```
 state:approved          # this exact state
 is:done                 # anything whose category is done
-is:open                 # not done, not dropped
+is:open                 # anything whose category is open — the category, nothing wider
+is:live                 # not done, not dropped: open, active, or blocked
 facet:discipline=art is:blocked
 ```
 

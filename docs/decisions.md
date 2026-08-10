@@ -113,7 +113,7 @@ question.
 ### `node_open` index, twice
 
 The doc names `CREATE INDEX node_open ON node (state) WHERE archived_at IS NULL`. Under D2 the
-literal state is the _less_ commonly filtered column — `is:open` and every rollup read the
+literal state is the _less_ commonly filtered column — `is:live` and every rollup read the
 category. Both indexes ship: `node_open` on `state` with the doc's exact name and definition, and
 `node_category` on `state_category`.
 

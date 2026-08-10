@@ -52,7 +52,7 @@ export function registerWorkflowRoutes(router: Router): void {
       operationId: 'createWorkflow',
       summary: 'Create a workflow',
       description:
-        'Every state maps to one of the five fixed categories — `open`, `active`, `blocked`, `done`, `dropped` — which is what makes cross-discipline rollups and `is:open` mean anything. `enforceTransitions` defaults to false: a workflow that rejects moves on day one gets worked around rather than corrected.',
+        'Every state maps to one of the five fixed categories — `open`, `active`, `blocked`, `done`, `dropped` — which is what makes cross-discipline rollups and `is:live` mean anything. `enforceTransitions` defaults to false: a workflow that rejects moves on day one gets worked around rather than corrected.',
       tags: ['workflows'],
       body: createWorkflowInputSchema,
       responses: [{ status: 201, schema: workflowSchema, description: 'The created workflow.' }],

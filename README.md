@@ -124,7 +124,7 @@ depth is not capped, and no code anywhere assumes a particular branch exists. Se
 asset going `blockout → first_pass → final → approved` shares no state names with an engineering
 task going `todo → in_progress → in_review → merged`. What they share is that every state maps to
 exactly one of five fixed **categories** — `open`, `active`, `blocked`, `done`, `dropped` — which
-is what makes `is:open` and subtree progress meaningful across disciplines. See
+is what makes `is:live` and subtree progress meaningful across disciplines. See
 [`docs/workflows.md`](docs/workflows.md).
 
 **Permissions are deliberately thin.** Everyone authenticated can read everything, and in M1 write
