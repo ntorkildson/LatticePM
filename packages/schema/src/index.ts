@@ -5,3 +5,6 @@ export * from './facet.js';
 export * from './edge.js';
 export * from './event.js';
 export * from './template.js';
+export * from './registry.js';
+export * from './api.js';
+export * from './wire.js';
