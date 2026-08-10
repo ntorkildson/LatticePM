@@ -71,14 +71,15 @@ applied. See [`packages/db/templates/README.md`](packages/db/templates/README.md
 ```bash
 export DATABASE_URL=postgres://lattice:lattice@127.0.0.1:5433/lattice
 pnpm --filter @lattice/server token -- --handle you --name laptop   # prints a token once
-export LATTICE_TOKEN=lat_...
 
 pnpm --filter @lattice/server dev     # watch mode, or `start` for a single run
 ```
 
-On <http://127.0.0.1:4000>: `/health`, `/docs` for a browsable OpenAPI rendering, `/openapi.json`
-for the document itself, and `/ws` for the event socket. Every other route wants
-`Authorization: Bearer <token>`.
+On <http://127.0.0.1:4000>: `/health` and `/ready` unauthenticated, `/docs` for a browsable
+rendering of the OpenAPI document, `/openapi.json` for the document itself, and `/ws` for the event
+socket. Every other route wants `Authorization: Bearer <token>` — the token from the script above,
+which the server does not read from the environment; it is yours to paste into the web client or a
+`curl`.
 
 Only the token's hash is stored, so it is shown exactly once. For local poking,
 `LATTICE_AUTH_MODE=dev` treats unauthenticated requests as a principal created on demand; it warns
@@ -93,10 +94,9 @@ pnpm --filter @lattice/web dev
 
 On <http://127.0.0.1:5173>. Paste the token into the sign-in gate, or take the "continue without a
 token (dev mode)" door if the server is running with `LATTICE_AUTH_MODE=dev`. The API address is
-resolved at runtime rather than baked
-into the bundle — `?api=http://host:port` wins, then whatever was stored last, then
-`VITE_LATTICE_API`, then `http://127.0.0.1:4000` — so one build can point at any server.
-[`apps/web/README.md`](apps/web/README.md).
+resolved at runtime rather than baked into the bundle — `?api=http://host:port` wins, then whatever
+was stored last, then `VITE_LATTICE_API`, then `http://127.0.0.1:4000` — so one build can point at
+any server. [`apps/web/README.md`](apps/web/README.md).
 
 ### The MCP server
 
