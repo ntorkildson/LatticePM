@@ -13,6 +13,9 @@ What lives here:
 - `vcs.ts` — the version-control vocabulary (§11): change records, provider capabilities,
   resume cursors, and path-mapping rules. Behaviour lives in `@lattice/vcs`; only the shapes
   live here, because change records and rule configs are persisted and travel over the wire.
+- `search.ts` — the node snapshot and delta wire shapes the client search index syncs from
+  (design doc §6.3). Here rather than in `@lattice/search` because the server that produces
+  them and the browser that consumes them must agree without importing each other.
 
 What does **not** live here: HTTP request/response envelopes, pagination cursors, or auth
 payloads. Those belong to the HTTP workstream and should be composed from these types.
