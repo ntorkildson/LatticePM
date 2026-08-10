@@ -30,7 +30,14 @@ import {
   type SubtreeNode,
 } from '@lattice/schema';
 import { allowAllAuthenticated, type Authorizer } from './authorize.js';
+import { getNodeBrief, type NodeBrief, type NodeBriefOptions } from './brief.js';
 import { authorize, type OperationContext } from './context.js';
+import {
+  queryNodes,
+  type NodeQueryClause,
+  type NodeQueryOptions,
+  type NodeQueryResult,
+} from './query.js';
 import {
   createEdge,
   deleteEdge,
@@ -155,6 +162,30 @@ export class LatticeService {
       nodeRefSchema.parse(ref),
       getSubtreeOptionsSchema.parse(options ?? {}),
     );
+  }
+
+  /**
+   * The orienting read (§8.4): objective, state, assignee, facets, children by category, open
+   * blockers, and recent activity, in one call. Shaped and capped, never a dump.
+   */
+  async getNodeBrief(
+    principal: Principal,
+    ref: NodeRef,
+    options?: NodeBriefOptions,
+  ): Promise<NodeBrief> {
+    return getNodeBrief(this.context(principal), nodeRefSchema.parse(ref), options ?? {});
+  }
+
+  /**
+   * A structured node query. Not a search engine: `@lattice/search` owns the language, the
+   * parser, and the ranking, and this is the read a provider runs once it has an AST.
+   */
+  async queryNodes(
+    principal: Principal,
+    clauses: readonly NodeQueryClause[],
+    options?: NodeQueryOptions,
+  ): Promise<NodeQueryResult> {
+    return queryNodes(this.context(principal), clauses, options ?? {});
   }
 
   // -------------------------------------------------------------------------
