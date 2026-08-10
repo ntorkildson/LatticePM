@@ -41,9 +41,36 @@ export {
   type StateChange,
 } from './nodes.js';
 
+export { patchNode, type PatchedNode } from './patch.js';
+
 export { listFacets, removeFacet, setFacet, type FacetChange } from './facets.js';
-export { createEdge, listEdges, type CreatedEdge, type ListEdgesOptions } from './edges.js';
-export { appendEvent, listEvents, type AppendEventInput, type ListEventsFilter } from './events.js';
+export {
+  createEdge,
+  deleteEdge,
+  listEdges,
+  type CreatedEdge,
+  type ListEdgesOptions,
+} from './edges.js';
+export {
+  appendEvent,
+  getEventsBySeq,
+  listEvents,
+  maxEventSeq,
+  type AppendEventInput,
+  type ListEventsFilter,
+} from './events.js';
+
+export {
+  addFacetValues,
+  createFacetKey,
+  createNodeKind,
+  createWorkflow,
+  insertWorkflowDefinition,
+  listFacetVocabulary,
+  listNodeKinds,
+  listWorkflows,
+  updateWorkflow,
+} from './registry.js';
 
 export {
   assertStateInWorkflow,

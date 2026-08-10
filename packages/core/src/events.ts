@@ -13,6 +13,19 @@ import type { Event, EventKind, ListEventsOptions } from '@lattice/schema';
  * Nothing deletes from this table.
  */
 
+/**
+ * Coerce a driver timestamp to a `Date`.
+ *
+ * Drizzle installs its own type parsers on the node-postgres connection so that its column
+ * mappers own the conversion. A consequence nobody wants: raw `execute` queries hand back
+ * timestamps as strings like `2026-08-10 19:13:53.111697+00`, so a function that reads `at` from
+ * a raw query and declares it a `Date` is lying — and the lie only surfaces at the first caller
+ * who calls a `Date` method on it, which was `toISOString` in the HTTP encoder.
+ */
+function toDate(value: Date | string): Date {
+  return value instanceof Date ? value : new Date(value);
+}
+
 export interface AppendEventInput {
   actorId: string | null;
   nodeId: string | null;
@@ -35,6 +48,59 @@ export async function appendEvent(exec: Executor, input: AppendEventInput): Prom
   // rather than non-null-asserting keeps the failure legible if that ever stops being true.
   if (!row) throw new Error('event insert returned no row');
   return row.seq;
+}
+
+/**
+ * The highest sequence number the log has issued, or null on an empty log.
+ *
+ * The value a client anchors on before it subscribes: everything at or below it is history it
+ * can fetch, everything above it will arrive on the socket.
+ */
+export async function maxEventSeq(exec: Executor): Promise<bigint | null> {
+  const result = await exec.execute<{ seq: string | bigint | null }>(
+    sql`SELECT max(e.seq) AS seq FROM event e`,
+  );
+  const value = result.rows[0]?.seq;
+  if (value === null || value === undefined) return null;
+  return typeof value === 'bigint' ? value : BigInt(value);
+}
+
+/**
+ * Fetch specific events by sequence number.
+ *
+ * The realtime adapter's hydration path: `LISTEN/NOTIFY` carries an envelope only, because the
+ * payload limit is 8000 bytes and an event body is unbounded. The adapter reads the envelope,
+ * calls this, and pushes the same object `GET /events` returns — so a client has one event shape
+ * and one cursor no matter which transport delivered it.
+ */
+export async function getEventsBySeq(exec: Executor, seqs: readonly bigint[]): Promise<Event[]> {
+  if (seqs.length === 0) return [];
+  const list = sql.join(
+    seqs.map((seq) => sql`${seq.toString()}::bigint`),
+    sql`, `,
+  );
+  const result = await exec.execute<{
+    seq: string | bigint;
+    at: Date | string;
+    actor_id: string | null;
+    node_id: string | null;
+    kind: string;
+    payload: Record<string, unknown>;
+  }>(sql`
+    SELECT e.seq, e.at, e.actor_id, e.node_id, e.kind, e.payload
+      FROM event e
+     WHERE e.seq IN (${list})
+     ORDER BY e.seq ASC
+  `);
+
+  return result.rows.map((row) => ({
+    seq: typeof row.seq === 'bigint' ? row.seq : BigInt(row.seq),
+    at: toDate(row.at),
+    actorId: row.actor_id,
+    nodeId: row.node_id,
+    kind: row.kind,
+    payload: row.payload ?? {},
+  }));
 }
 
 export interface ListEventsFilter extends Omit<ListEventsOptions, 'limit'> {
@@ -69,7 +135,7 @@ export async function listEvents(exec: Executor, options: ListEventsFilter = {})
   const where = sql.join(conditions, sql` AND `);
   const result = await exec.execute<{
     seq: string | bigint;
-    at: Date;
+    at: Date | string;
     actor_id: string | null;
     node_id: string | null;
     kind: string;
@@ -84,7 +150,7 @@ export async function listEvents(exec: Executor, options: ListEventsFilter = {})
 
   return result.rows.map((row) => ({
     seq: typeof row.seq === 'bigint' ? row.seq : BigInt(row.seq),
-    at: row.at,
+    at: toDate(row.at),
     actorId: row.actor_id,
     nodeId: row.node_id,
     kind: row.kind,

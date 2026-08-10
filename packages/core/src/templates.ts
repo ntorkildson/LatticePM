@@ -1,15 +1,8 @@
 import { eq, sql } from 'drizzle-orm';
-import {
-  facetKey,
-  facetValue,
-  nodeKind,
-  workflow,
-  workflowState,
-  workflowTransition,
-  type Executor,
-} from '@lattice/db';
+import { facetKey, facetValue, nodeKind, workflow, type Executor } from '@lattice/db';
 import type { Principal, Template, WorkflowDefinition } from '@lattice/schema';
 import { ValidationError } from './errors.js';
+import { insertWorkflowDefinition } from './registry.js';
 import { createNode, resolveNodeRef } from './nodes.js';
 import { setFacet } from './facets.js';
 import type { LatticeService } from './service.js';
@@ -38,6 +31,14 @@ export interface ApplyTemplateResult {
   nodesSkipped: string[];
 }
 
+/**
+ * Create a workflow the template defines, unless one with that key is already there.
+ *
+ * The insert itself is `insertWorkflowDefinition`, shared with the registry's `createWorkflow`,
+ * so a workflow created from a template and one created through the API are the same rows
+ * written by the same code. What differs is only the answer to "the key exists": the API calls
+ * that a conflict, a template calls it done.
+ */
 async function applyWorkflowDefinition(
   exec: Executor,
   definition: WorkflowDefinition,
@@ -49,39 +50,7 @@ async function applyWorkflowDefinition(
     .limit(1);
   if (existing) return false;
 
-  const [created] = await exec
-    .insert(workflow)
-    .values({
-      key: definition.key,
-      label: definition.label,
-      enforceTransitions: definition.enforceTransitions,
-    })
-    .returning({ id: workflow.id });
-  if (!created) throw new Error('workflow insert returned no row');
-
-  const initialKey = definition.initialState ?? definition.states[0]!.key;
-  await exec.insert(workflowState).values(
-    definition.states.map((state, index) => ({
-      workflowId: created.id,
-      key: state.key,
-      label: state.label,
-      category: state.category,
-      color: state.color ?? null,
-      position: index,
-      isInitial: state.key === initialKey,
-    })),
-  );
-
-  if (definition.transitions.length > 0) {
-    await exec.insert(workflowTransition).values(
-      definition.transitions.map(([fromState, toState]) => ({
-        workflowId: created.id,
-        fromState,
-        toState,
-      })),
-    );
-  }
-
+  await insertWorkflowDefinition(exec, definition);
   return true;
 }
 

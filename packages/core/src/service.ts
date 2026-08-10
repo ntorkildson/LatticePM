@@ -1,19 +1,28 @@
 import type { Database, Executor } from '@lattice/db';
 import {
+  addFacetValuesInputSchema,
   archiveNodeInputSchema,
   createEdgeInputSchema,
+  createFacetKeyInputSchema,
   createNodeInputSchema,
+  createNodeKindInputSchema,
+  createWorkflowInputSchema,
   getSubtreeOptionsSchema,
   listChildrenOptionsSchema,
   moveNodeInputSchema,
+  patchNodeInputSchema,
   removeFacetInputSchema,
   renameNodeInputSchema,
   setFacetInputSchema,
   setStateInputSchema,
   nodeRefSchema,
+  updateWorkflowInputSchema,
+  uuidSchema,
   type Event,
+  type FacetVocabularyEntry,
   type Node,
   type NodeFacet,
+  type NodeKind,
   type NodeRef,
   type Edge,
   type Principal,
@@ -22,9 +31,26 @@ import {
 } from '@lattice/schema';
 import { allowAllAuthenticated, type Authorizer } from './authorize.js';
 import { authorize, type OperationContext } from './context.js';
-import { createEdge, listEdges, type CreatedEdge, type ListEdgesOptions } from './edges.js';
+import {
+  createEdge,
+  deleteEdge,
+  listEdges,
+  type CreatedEdge,
+  type ListEdgesOptions,
+} from './edges.js';
+import { patchNode, type PatchedNode } from './patch.js';
+import {
+  addFacetValues,
+  createFacetKey,
+  createNodeKind,
+  createWorkflow,
+  listFacetVocabulary,
+  listNodeKinds,
+  listWorkflows,
+  updateWorkflow,
+} from './registry.js';
 import { listFacets, removeFacet, setFacet, type FacetChange } from './facets.js';
-import { listEvents, type ListEventsFilter } from './events.js';
+import { getEventsBySeq, listEvents, maxEventSeq, type ListEventsFilter } from './events.js';
 import {
   archiveNode,
   createNode,
@@ -160,6 +186,13 @@ export class LatticeService {
     return this.transaction(principal, (ctx) => setState(ctx, parsed));
   }
 
+  /** Title, objective, body, assignee, progress, `ext`, state, and slug — in one transaction. */
+  async patchNode(principal: Principal, ref: NodeRef, patch: unknown): Promise<PatchedNode> {
+    const parsedRef = nodeRefSchema.parse(ref);
+    const parsed = patchNodeInputSchema.parse(patch);
+    return this.transaction(principal, (ctx) => patchNode(ctx, parsedRef, parsed));
+  }
+
   // -------------------------------------------------------------------------
   // Facets
   // -------------------------------------------------------------------------
@@ -187,6 +220,11 @@ export class LatticeService {
     return this.transaction(principal, (ctx) => createEdge(ctx, parsed));
   }
 
+  async deleteEdge(principal: Principal, id: string): Promise<{ eventSeq: bigint }> {
+    const parsed = uuidSchema.parse(id);
+    return this.transaction(principal, (ctx) => deleteEdge(ctx, parsed));
+  }
+
   async listEdges(principal: Principal, ref: NodeRef, options?: ListEdgesOptions): Promise<Edge[]> {
     return listEdges(this.context(principal), nodeRefSchema.parse(ref), options);
   }
@@ -205,6 +243,55 @@ export class LatticeService {
     return loadWorkflowByKey(this.#db, key);
   }
 
+  async listWorkflows(principal: Principal): Promise<Workflow[]> {
+    authorize(this.context(principal), 'read', null);
+    return listWorkflows(this.#db);
+  }
+
+  async createWorkflow(principal: Principal, input: unknown): Promise<Workflow> {
+    const parsed = createWorkflowInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => createWorkflow(ctx, parsed));
+  }
+
+  async updateWorkflow(principal: Principal, id: string, input: unknown): Promise<Workflow> {
+    const workflowId = uuidSchema.parse(id);
+    const parsed = updateWorkflowInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => updateWorkflow(ctx, workflowId, parsed));
+  }
+
+  // -------------------------------------------------------------------------
+  // Node kinds and the facet vocabulary
+  // -------------------------------------------------------------------------
+
+  async listNodeKinds(principal: Principal): Promise<NodeKind[]> {
+    authorize(this.context(principal), 'read', null);
+    return listNodeKinds(this.#db);
+  }
+
+  async createNodeKind(principal: Principal, input: unknown): Promise<NodeKind> {
+    const parsed = createNodeKindInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => createNodeKind(ctx, parsed));
+  }
+
+  async listFacetVocabulary(principal: Principal): Promise<FacetVocabularyEntry[]> {
+    authorize(this.context(principal), 'read', null);
+    return listFacetVocabulary(this.#db);
+  }
+
+  async createFacetKey(principal: Principal, input: unknown): Promise<FacetVocabularyEntry> {
+    const parsed = createFacetKeyInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => createFacetKey(ctx, parsed));
+  }
+
+  async addFacetValues(
+    principal: Principal,
+    key: string,
+    input: unknown,
+  ): Promise<FacetVocabularyEntry> {
+    const parsed = addFacetValuesInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => addFacetValues(ctx, key, parsed));
+  }
+
   // -------------------------------------------------------------------------
   // Events
   // -------------------------------------------------------------------------
@@ -216,5 +303,17 @@ export class LatticeService {
   async listEvents(principal: Principal, options?: ListEventsFilter): Promise<Event[]> {
     authorize(this.context(principal), 'read', null);
     return listEvents(this.#db, options ?? {});
+  }
+
+  /** Hydration for the realtime adapter, whose `NOTIFY` payloads carry an envelope only. */
+  async getEventsBySeq(principal: Principal, seqs: readonly bigint[]): Promise<Event[]> {
+    authorize(this.context(principal), 'read', null);
+    return getEventsBySeq(this.#db, seqs);
+  }
+
+  /** Highest issued `seq`, or null on an empty log. */
+  async maxEventSeq(principal: Principal): Promise<bigint | null> {
+    authorize(this.context(principal), 'read', null);
+    return maxEventSeq(this.#db);
   }
 }
