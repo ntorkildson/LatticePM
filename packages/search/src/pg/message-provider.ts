@@ -55,7 +55,14 @@ interface MessageRow {
   class: 'user' | 'system';
   is_decision: boolean;
   has_thread: boolean;
-  created_at: Date;
+  /**
+   * `Date` when the executor is a `pg.Pool` (node-postgres parses `timestamptz` for you), but a
+   * string when it is a wrapper whose driver-level type parsers have been replaced — Drizzle
+   * installs its own, and its raw query path hands `timestamptz` back as
+   * `2026-08-10 19:13:53.111697+00`. `SqlExecutor` is deliberately a structural slice, so this
+   * provider does not get to assume which one it was handed. See `toEpochMillis`.
+   */
+  created_at: Date | string;
   state: string;
   state_category: StateCategory;
   node_kind: string;
@@ -257,6 +264,26 @@ export class PgMessageProvider implements SearchProvider {
   }
 }
 
+/**
+ * Coerce a driver timestamp to epoch milliseconds.
+ *
+ * Declaring a raw query's timestamp column `Date` and then calling `.getTime()` on it is a lie
+ * TypeScript cannot catch, and it is the same lie that once made `listEvents` in `@lattice/core`
+ * return a string where its signature promised a `Date`. Handling both shapes here costs one
+ * `instanceof` per row and removes the trap from the seam entirely.
+ */
+function toEpochMillis(value: Date | string): number {
+  if (value instanceof Date) return value.getTime();
+  // Postgres renders `timestamptz` as `2026-08-10 19:13:53.111697+00`: a space separator and a
+  // two-digit offset, neither of which is RFC 3339. `Date.parse` happens to accept it through
+  // its implementation-defined fallback, but relying on that is relying on a footnote — so
+  // normalise to a form every engine parses identically, and keep the fallback for anything
+  // that does not match the expected shape.
+  const normalised = value.replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00');
+  const millis = Date.parse(normalised);
+  return Number.isNaN(millis) ? Date.parse(value) : millis;
+}
+
 function toDoc(row: MessageRow): MessageDoc {
   return {
     kind: 'message',
@@ -269,7 +296,7 @@ function toDoc(row: MessageRow): MessageDoc {
     messageClass: row.class,
     isDecision: row.is_decision,
     hasThread: row.has_thread,
-    createdAt: row.created_at.getTime(),
+    createdAt: toEpochMillis(row.created_at),
     state: row.state,
     stateCategory: row.state_category,
     nodeKind: row.node_kind,

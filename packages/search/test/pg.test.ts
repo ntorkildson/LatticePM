@@ -307,6 +307,53 @@ describe('field filters, pushed into SQL', () => {
     expect(await texts('in:Game.Audio from:nate after:2026-07-01')).toEqual([ids.m1]);
   });
 
+  it('reads created_at the same whether the executor parses timestamps or not', async () => {
+    /**
+     * `SqlExecutor` is a structural slice, so the provider does not get to assume node-postgres'
+     * default type parsers are installed. Drizzle replaces them, and its raw query path hands
+     * `timestamptz` back as `2026-08-10 19:13:53.111697+00` — a string. A provider that declared
+     * the column `Date` and called `.getTime()` on it would return `NaN` for every recency
+     * score and would throw on nothing, which is the worst possible failure mode.
+     *
+     * This is the same bug `listEvents` in `@lattice/core` shipped with; here it is a seam
+     * rather than a call site, so it is asserted rather than reasoned about.
+     */
+    const stringlyTyped = {
+      async query<R>(text: string, params: unknown[]): Promise<{ rows: R[] }> {
+        const { rows } = await pool.query<Record<string, unknown>>(text, params);
+        return {
+          rows: rows.map((row) => ({
+            ...row,
+            created_at:
+              row.created_at instanceof Date
+                ? row.created_at.toISOString().replace('T', ' ').replace('Z', '+00')
+                : row.created_at,
+          })) as R[],
+        };
+      },
+    };
+
+    const viaStrings = new PgMessageProvider(stringlyTyped);
+    expect(new Set(await texts('after:2026-08-01', viaStrings))).toEqual(new Set([ids.m1, ids.m2]));
+    expect(new Set(await texts('before:2026-07-01', viaStrings))).toEqual(
+      new Set([ids.m4, ids.m5]),
+    );
+
+    // The recency component is computed from `createdAt`, so a NaN would show up here even
+    // though the date filters above are answered in SQL.
+    const parsed = await run('in:Game', viaStrings);
+    const native = await run('in:Game');
+    expect(parsed.results.map((result) => result.id)).toEqual(
+      native.results.map((result) => result.id),
+    );
+    for (const result of parsed.results) {
+      expect(Number.isNaN(result.score)).toBe(false);
+    }
+    expect(parsed.results.map((result) => result.score)).toEqual(
+      native.results.map((result) => result.score),
+    );
+  });
+
   it('has:assignee, has:progress, has:objective, has:children', async () => {
     expect(new Set(await texts('has:assignee'))).toEqual(new Set([ids.m1, ids.m2]));
     expect(new Set(await texts('has:progress'))).toEqual(new Set([ids.m1, ids.m2]));
