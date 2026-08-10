@@ -57,7 +57,13 @@ export { PgMessageProvider, type SqlExecutor } from './pg/message-provider.js';
 export { planQuery, Params, escapeLike, type Plan, type TextMode } from './pg/sql.js';
 export { evaluateMessage, testMessage } from './pg/message-match.js';
 
-export { SnapshotSync, type SyncStatus, type SnapshotSyncOptions } from './sync/snapshot-sync.js';
+export {
+  SnapshotSync,
+  type ResyncReason,
+  type SyncPhase,
+  type SyncStatus,
+  type SnapshotSyncOptions,
+} from './sync/snapshot-sync.js';
 export type { SnapshotTransport } from './sync/contract.js';
 
 export { SearchService } from './merge.js';

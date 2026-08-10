@@ -1,4 +1,5 @@
 import Fastify, { type FastifyInstance } from 'fastify';
+import cors from '@fastify/cors';
 import websocket from '@fastify/websocket';
 import { connect, type Database, type Pool } from '@lattice/db';
 import { LatticeService, type Authorizer } from '@lattice/core';
@@ -94,6 +95,28 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Lat
     logger: { level: config.logLevel },
     // A move of a large subtree and a template application are both legitimately big bodies.
     bodyLimit: 4 * 1024 * 1024,
+  });
+
+  /**
+   * CORS.
+   *
+   * The web client is a separate origin — a static bundle on one host talking to this API on
+   * another — so without this nothing in a browser can reach a single endpoint. The default is
+   * every origin, and that is a considered choice rather than a shrug: authentication here is a
+   * bearer token the client holds deliberately, there are no cookies and no ambient credentials,
+   * so a permissive CORS policy grants a hostile page exactly what it already had, which is the
+   * ability to make an unauthenticated request and be refused.
+   *
+   * Set `LATTICE_CORS_ORIGINS` to a comma-separated allowlist to narrow it. If this API ever
+   * grows cookie or session auth, that default has to flip, because then the browser *would* be
+   * attaching credentials the user did not choose to send.
+   */
+  await app.register(cors, {
+    origin: config.corsOrigins === null ? true : config.corsOrigins,
+    methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['authorization', 'content-type', 'idempotency-key', 'accept'],
+    exposedHeaders: ['location', 'lattice-node-id', 'idempotency-replay'],
+    maxAge: 600,
   });
 
   await app.register(websocket);

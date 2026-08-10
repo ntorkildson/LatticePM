@@ -23,6 +23,15 @@ export interface ServerConfig {
   version: string;
   /** Statement timeout for the request pool. A runaway subtree query should fail, not hang. */
   statementTimeoutMs: number;
+  /**
+   * Browser origins allowed to call this API, or `null` for all of them.
+   *
+   * `null` is the default and is safe *because this API has no ambient credentials*: the token is
+   * one a client deliberately attaches, there are no cookies, so a permissive policy gives a
+   * hostile page nothing it did not already have. Narrow it with a comma-separated
+   * `LATTICE_CORS_ORIGINS`, and flip the default the day session cookies appear.
+   */
+  corsOrigins: string[] | null;
 }
 
 function readInt(value: string | undefined, fallback: number): number {
@@ -30,6 +39,15 @@ function readInt(value: string | undefined, fallback: number): number {
   const parsed = Number.parseInt(value, 10);
   if (Number.isNaN(parsed)) throw new Error(`expected an integer, got '${value}'`);
   return parsed;
+}
+
+function readList(value: string | undefined): string[] | null {
+  if (value === undefined || value.trim() === '') return null;
+  const entries = value
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== '');
+  return entries.length === 0 ? null : entries;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
@@ -52,5 +70,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     logLevel: (env.LOG_LEVEL ?? 'info') as ServerConfig['logLevel'],
     version: env.LATTICE_VERSION ?? '0.1.0',
     statementTimeoutMs: readInt(env.LATTICE_STATEMENT_TIMEOUT_MS, 30_000),
+    corsOrigins: readList(env.LATTICE_CORS_ORIGINS),
   };
 }

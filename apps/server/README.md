@@ -38,6 +38,7 @@ dev mode is a shortcut past authentication, not past attribution.
 | `LOG_LEVEL`                    | `info`               | Pino level.                                  |
 | `LATTICE_VERSION`              | `0.1.0`              | Reported by `/health` and in the spec.       |
 | `LATTICE_STATEMENT_TIMEOUT_MS` | `30000`              | Guards a runaway subtree query.              |
+| `LATTICE_CORS_ORIGINS`         | all                  | Comma-separated browser origin allowlist.    |
 
 ## Endpoints
 
