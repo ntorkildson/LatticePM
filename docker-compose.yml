@@ -1,0 +1,32 @@
+# Local development Postgres for Lattice.
+#
+#   docker compose up -d
+#   export DATABASE_URL=postgres://lattice:lattice@127.0.0.1:5433/lattice
+#   pnpm db:migrate
+#
+# Port 5433 on the host so this never fights a system Postgres on 5432.
+# ltree and pg_trgm are created by migration 0001, not here.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: lattice-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: lattice
+      POSTGRES_PASSWORD: lattice
+      POSTGRES_DB: lattice
+      # Local dev only. Never use trust-adjacent settings off a laptop.
+      POSTGRES_INITDB_ARGS: '--data-checksums'
+    ports:
+      - '5433:5432'
+    volumes:
+      - lattice-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U lattice -d lattice']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  lattice-pgdata:
