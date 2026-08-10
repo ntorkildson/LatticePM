@@ -81,7 +81,9 @@ pnpm format           # prettier
 lattice/
 ├── apps/
 │   ├── web/              # React + Vite client; talks only to packages/sdk
-│   └── server/           # Fastify: HTTP adapters, WebSocket, auth, mounts MCP
+│   ├── server/           # Fastify: HTTP adapters, WebSocket, auth, OpenAPI
+│   └── mcp/              # MCP tools and resources for agents; a sibling of server,
+│                         # over packages/core directly — never through HTTP
 ├── packages/
 │   ├── core/             # Domain services. No HTTP, no MCP, no Fastify imports.
 │   ├── db/               # Drizzle schema, SQL migrations, starter templates
