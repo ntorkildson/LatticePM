@@ -1,0 +1,134 @@
+import { z } from 'zod';
+import {
+  nodeRefSchema,
+  pathSchema,
+  slugSchema,
+  stateCategorySchema,
+  uuidSchema,
+} from './primitives.js';
+import { stateKeySchema } from './workflow.js';
+
+export const nodeSchema = z.object({
+  id: uuidSchema,
+  /** NULL for a root. Multiple roots are supported and expected; see docs/taxonomy.md. */
+  parentId: uuidSchema.nullable(),
+  path: pathSchema,
+  slug: slugSchema,
+  title: z.string().min(1),
+  kind: z.string().min(1),
+  /** The workflow this node's `state` is drawn from. Resolved at create time, then fixed. */
+  workflowId: uuidSchema,
+  /** A state key belonging to `workflowId`. Enforced by a composite foreign key. */
+  state: stateKeySchema,
+  /** Denormalised from the workflow state's category. Cannot disagree with `state`. */
+  stateCategory: stateCategorySchema,
+  progress: z.number().int().min(0).max(100).nullable(),
+  objective: z.string().nullable(),
+  body: z.string().nullable(),
+  ext: z.record(z.unknown()),
+  assigneeId: uuidSchema.nullable(),
+  sortKey: z.string().min(1),
+  facetsResolved: z.record(z.array(z.string())),
+  createdBy: uuidSchema.nullable(),
+  createdAt: z.date(),
+  updatedAt: z.date(),
+  archivedAt: z.date().nullable(),
+});
+export type Node = z.infer<typeof nodeSchema>;
+
+export const createNodeInputSchema = z.object({
+  /** Omit for a root node. D1: nothing in the system requires a particular root to exist. */
+  parent: nodeRefSchema.optional(),
+  title: z.string().min(1).max(500),
+  /** Derived from `title` when omitted. */
+  slug: slugSchema.optional(),
+  kind: z.string().min(1),
+  /** Overrides the workflow the node kind would otherwise supply. */
+  workflowId: uuidSchema.optional(),
+  /** Must belong to the resolved workflow. Defaults to that workflow's initial state. */
+  state: stateKeySchema.optional(),
+  objective: z.string().max(2000).optional(),
+  body: z.string().optional(),
+  ext: z.record(z.unknown()).optional(),
+  assigneeId: uuidSchema.optional(),
+});
+export type CreateNodeInput = z.infer<typeof createNodeInputSchema>;
+
+export const moveNodeInputSchema = z
+  .object({
+    node: nodeRefSchema,
+    /**
+     * The new parent. Omit to keep the current parent. Pass `null` explicitly to promote the
+     * node to a root — D1 allows any number of roots, so this is a normal operation.
+     */
+    newParent: nodeRefSchema.nullable().optional(),
+    /** The new last path segment. Omit to keep the current slug. */
+    newSlug: slugSchema.optional(),
+  })
+  .refine(
+    (input) => input.newParent !== undefined || input.newSlug !== undefined,
+    'moveNode requires newParent, newSlug, or both',
+  );
+export type MoveNodeInput = z.infer<typeof moveNodeInputSchema>;
+
+export const renameNodeInputSchema = z.object({
+  node: nodeRefSchema,
+  newSlug: slugSchema.optional(),
+  title: z.string().min(1).max(500).optional(),
+});
+export type RenameNodeInput = z.infer<typeof renameNodeInputSchema>;
+
+export const setStateInputSchema = z.object({
+  node: nodeRefSchema,
+  state: stateKeySchema,
+});
+export type SetStateInput = z.infer<typeof setStateInputSchema>;
+
+export const archiveNodeInputSchema = z.object({
+  node: nodeRefSchema,
+  /** Archive descendants too. §7.2 calls archive "subtree-aware"; this is that switch. */
+  includeDescendants: z.boolean().default(true),
+});
+export type ArchiveNodeInput = z.infer<typeof archiveNodeInputSchema>;
+
+/** Counts of descendants by state category. Every category is present, zero-filled. */
+export const stateRollupSchema = z.object({
+  open: z.number().int().min(0),
+  active: z.number().int().min(0),
+  blocked: z.number().int().min(0),
+  done: z.number().int().min(0),
+  dropped: z.number().int().min(0),
+  total: z.number().int().min(0),
+});
+export type StateRollup = z.infer<typeof stateRollupSchema>;
+
+export const subtreeNodeSchema = z.object({
+  node: nodeSchema,
+  depth: z.number().int().min(0),
+  childCount: z.number().int().min(0),
+  /** Rollup over all descendants, excluding the node itself. */
+  rollup: stateRollupSchema,
+});
+export type SubtreeNode = z.infer<typeof subtreeNodeSchema>;
+
+export const getSubtreeOptionsSchema = z.object({
+  /** Levels below the root to include. 0 returns the root alone. */
+  depth: z.number().int().min(0).max(32).default(3),
+  includeArchived: z.boolean().default(false),
+});
+export type GetSubtreeOptions = z.infer<typeof getSubtreeOptionsSchema>;
+
+export const listChildrenOptionsSchema = z.object({
+  includeArchived: z.boolean().default(false),
+});
+export type ListChildrenOptions = z.infer<typeof listChildrenOptionsSchema>;
+
+/** Result of resolving a possibly-stale path (§7.3). */
+export const resolvedNodeSchema = z.object({
+  node: nodeSchema,
+  /** True when the caller's path was an alias; the HTTP adapter turns this into a 308. */
+  viaAlias: z.boolean(),
+  /** The path the caller supplied, when it differed from the canonical one. */
+  requestedPath: pathSchema.nullable(),
+});
+export type ResolvedNode = z.infer<typeof resolvedNodeSchema>;
