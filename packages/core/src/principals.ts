@@ -25,6 +25,19 @@ function toPrincipal(row: typeof principal.$inferSelect): Principal {
   };
 }
 
+/**
+ * Every principal, disabled ones included, ordered by handle.
+ *
+ * The directory a client needs in order to render an assignee picker: `node.assignee_id` is a
+ * UUID and a human types a name. Disabled principals are returned rather than filtered, because
+ * a node assigned to someone who has since left still has to show who that was — a client that
+ * wants only assignable people filters on `disabledAt`.
+ */
+export async function listPrincipals(exec: Executor): Promise<Principal[]> {
+  const rows = await exec.select().from(principal).orderBy(principal.handle);
+  return rows.map(toPrincipal);
+}
+
 export async function getPrincipal(exec: Executor, id: string): Promise<Principal> {
   const [row] = await exec.select().from(principal).where(eq(principal.id, id)).limit(1);
   if (!row) throw new NotFoundError(`principal ${id} not found`, { id });

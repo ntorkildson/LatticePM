@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { ConflictError, CycleError } from '../src/errors.js';
+import { sortKeyBetween } from '../src/sort-key.js';
 import { allPaths, assertTreeConsistent, createHarness, type Harness } from './helpers/harness.js';
 
 let h: Harness;
@@ -427,5 +428,63 @@ describe('renameNode', () => {
     const kinds = (await h.service.listEvents(h.nate, {})).map((e) => e.kind);
     expect(kinds.filter((k) => k === 'node.updated')).toHaveLength(1);
     expect(kinds.filter((k) => k === 'node.moved')).toHaveLength(1);
+  });
+});
+
+describe('moveNode — sibling order', () => {
+  it('reorders within one parent without touching a path or writing an alias', async () => {
+    await buildTree(['Game', 'Game.A', 'Game.B', 'Game.C']);
+    const before = await h.service.listChildren(h.nate, { path: 'Game' });
+    expect(before.map((n) => n.slug)).toEqual(['A', 'B', 'C']);
+
+    // Drag C to the front: its key must sit before A's.
+    const newKey = sortKeyBetween(null, before[0]!.sortKey);
+    const result = await h.service.moveNode(h.nate, {
+      node: { path: 'Game.C' },
+      sortKey: newKey,
+    });
+
+    expect(result.fromPath).toBe('Game.C');
+    expect(result.toPath).toBe('Game.C');
+    expect(result.rewritten).toBe(0);
+    expect(result.eventSeq).toBeGreaterThan(0n);
+
+    const after = await h.service.listChildren(h.nate, { path: 'Game' });
+    expect(after.map((n) => n.slug)).toEqual(['C', 'A', 'B']);
+
+    const aliases = await h.db.execute<{ count: string }>(
+      sql`SELECT count(*) AS count FROM path_alias`,
+    );
+    expect(Number(aliases.rows[0]!.count)).toBe(0);
+
+    const moved = (await h.service.listEvents(h.nate, {})).filter((e) => e.kind === 'node.moved');
+    expect(moved).toHaveLength(1);
+    expect(moved[0]!.payload.reordered).toBe(true);
+    expect(moved[0]!.payload.renamed).toBe(false);
+    expect(moved[0]!.payload.reparented).toBe(false);
+  });
+
+  it('carries a sort key across a reparent, so a drop lands where it was dropped', async () => {
+    await buildTree(['Game', 'Game.X', 'Game.Y', 'Tech', 'Tech.Moving']);
+    const targets = await h.service.listChildren(h.nate, { path: 'Game' });
+
+    await h.service.moveNode(h.nate, {
+      node: { path: 'Tech.Moving' },
+      newParent: { path: 'Game' },
+      sortKey: sortKeyBetween(targets[0]!.sortKey, targets[1]!.sortKey),
+    });
+
+    const after = await h.service.listChildren(h.nate, { path: 'Game' });
+    expect(after.map((n) => n.slug)).toEqual(['X', 'Moving', 'Y']);
+  });
+
+  it('is a no-op when the sort key is the one the node already has', async () => {
+    await buildTree(['Game', 'Game.A']);
+    const [only] = await h.service.listChildren(h.nate, { path: 'Game' });
+    const result = await h.service.moveNode(h.nate, {
+      node: { path: 'Game.A' },
+      sortKey: only!.sortKey,
+    });
+    expect(result.eventSeq).toBe(0n);
   });
 });

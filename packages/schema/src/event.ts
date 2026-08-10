@@ -15,6 +15,7 @@ export const EVENT_KINDS = [
   'node.updated',
   'node.moved',
   'node.archived',
+  'node.unarchived',
   'state.changed',
   'facet.set',
   'facet.removed',

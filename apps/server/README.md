@@ -38,6 +38,7 @@ dev mode is a shortcut past authentication, not past attribution.
 | `LOG_LEVEL`                    | `info`               | Pino level.                                  |
 | `LATTICE_VERSION`              | `0.1.0`              | Reported by `/health` and in the spec.       |
 | `LATTICE_STATEMENT_TIMEOUT_MS` | `30000`              | Guards a runaway subtree query.              |
+| `LATTICE_CORS_ORIGINS`         | all                  | Comma-separated browser origin allowlist.    |
 
 ## Endpoints
 
@@ -45,35 +46,36 @@ dev mode is a shortcut past authentication, not past attribution.
 same route. A UUID has hyphens and no dots, a path segment may not start with a hyphen, so the
 two are unambiguous.
 
-| Method           | Path                      | Notes                                                         |
-| ---------------- | ------------------------- | ------------------------------------------------------------- |
-| `GET`            | `/health`, `/ready`       | Liveness (touches nothing) and readiness (asks Postgres).     |
-| `GET`            | `/openapi.json`, `/docs`  | Generated spec, and a dependency-free HTML rendering.         |
-| `GET`            | `/nodes`                  | Roots. Any number of them (D1), possibly none.                |
-| `POST`           | `/nodes`                  | Create; node + channel + event in one transaction.            |
-| `GET`            | `/nodes/by-path/*`        | Dotted path; `308` to the canonical path on an alias hit.     |
-| `GET`            | `/nodes/:ref`             | By UUID or path.                                              |
-| `PATCH`          | `/nodes/:ref`             | Title, objective, body, assignee, progress, ext, state, slug. |
-| `POST`           | `/nodes/:ref/move`        | Reparent and/or rename; writes one alias row.                 |
-| `POST`           | `/nodes/:ref/rename`      | Title-only, or a slug change (which is a move).               |
-| `POST`           | `/nodes/:ref/archive`     | Soft archive, subtree-aware.                                  |
-| `GET`            | `/nodes/:ref/tree`        | `?depth=` with per-node `rollup` and `childCount`.            |
-| `GET`            | `/nodes/:ref/brief`       | The §8.4 orienting read: state, facets, blockers, activity.   |
-| `GET`            | `/nodes/:ref/children`    | Direct children in sort-key order.                            |
-| `GET/PUT/DELETE` | `/nodes/:ref/facets`      | Authored facets on a node.                                    |
-| `GET`            | `/nodes/:ref/edges`       | `?kind=&direction=in\|out\|both`.                             |
-| `POST`           | `/edges`                  | Typed edges; a `blocks` cycle is refused with the chain.      |
-| `DELETE`         | `/edges/:id`              | Hard delete, plus an `edge.deleted` event.                    |
-| `GET/POST`       | `/workflows`              | List and create user-defined state machines (D2).             |
-| `GET/PATCH`      | `/workflows/:id`          | By UUID or key; whole-list state and transition edits.        |
-| `GET/POST`       | `/node-kinds`             | The kind registry `createNode` resolves a workflow from.      |
-| `GET/POST`       | `/facet-keys`             | The facet vocabulary. Nothing is seeded (D1).                 |
-| `POST`           | `/facet-keys/:key/values` | Extend a vocabulary.                                          |
-| `GET`            | `/events`                 | `?afterSeq=&limit=&nodeId=&includeSubtree=`.                  |
-| `GET`            | `/search`                 | The query language of §6.4, over `@lattice/search`.           |
-| `GET`            | `/search/snapshot`        | The whole node corpus, for the client-side index.             |
-| `GET`            | `/search/deltas`          | `?after=&limit=`; ordered corpus changes from a cursor.       |
-| `WS`             | `/ws`                     | Subscribe by node, subtree prefix, or everything.             |
+| Method           | Path                            | Notes                                                         |
+| ---------------- | ------------------------------- | ------------------------------------------------------------- |
+| `GET`            | `/health`, `/ready`             | Liveness (touches nothing) and readiness (asks Postgres).     |
+| `GET`            | `/openapi.json`, `/docs`        | Generated spec, and a dependency-free HTML rendering.         |
+| `GET`            | `/nodes`                        | Roots. Any number of them (D1), possibly none.                |
+| `POST`           | `/nodes`                        | Create; node + channel + event in one transaction.            |
+| `GET`            | `/nodes/by-path/*`              | Dotted path; `308` to the canonical path on an alias hit.     |
+| `GET`            | `/nodes/:ref`                   | By UUID or path.                                              |
+| `PATCH`          | `/nodes/:ref`                   | Title, objective, body, assignee, progress, ext, state, slug. |
+| `POST`           | `/nodes/:ref/move`              | Reparent, rename, and/or reorder; writes one alias row.       |
+| `POST`           | `/nodes/:ref/rename`            | Title-only, or a slug change (which is a move).               |
+| `POST`           | `/nodes/:ref/archive`           | Soft archive, subtree-aware.                                  |
+| `GET`            | `/nodes/:ref/tree`              | `?depth=` with per-node `rollup` and `childCount`.            |
+| `GET`            | `/nodes/:ref/brief`             | The §8.4 orienting read: state, facets, blockers, activity.   |
+| `GET`            | `/nodes/:ref/children`          | Direct children in sort-key order.                            |
+| `GET/PUT/DELETE` | `/nodes/:ref/facets`            | Authored facets on a node.                                    |
+| `GET`            | `/nodes/:ref/edges`             | `?kind=&direction=in\|out\|both`.                             |
+| `POST`           | `/edges`                        | Typed edges; a `blocks` cycle is refused with the chain.      |
+| `DELETE`         | `/edges/:id`                    | Hard delete, plus an `edge.deleted` event.                    |
+| `GET`            | `/principals`, `/principals/me` | The directory, and who this credential is.                    |
+| `GET/POST`       | `/workflows`                    | List and create user-defined state machines (D2).             |
+| `GET/PATCH`      | `/workflows/:id`                | By UUID or key; whole-list state and transition edits.        |
+| `GET/POST`       | `/node-kinds`                   | The kind registry `createNode` resolves a workflow from.      |
+| `GET/POST`       | `/facet-keys`                   | The facet vocabulary. Nothing is seeded (D1).                 |
+| `POST`           | `/facet-keys/:key/values`       | Extend a vocabulary.                                          |
+| `GET`            | `/events`                       | `?afterSeq=&limit=&nodeId=&includeSubtree=`.                  |
+| `GET`            | `/search`                       | The query language of §6.4, over `@lattice/search`.           |
+| `GET`            | `/search/snapshot`              | The whole node corpus, for the client-side index.             |
+| `GET`            | `/search/deltas`                | `?after=&limit=`; ordered corpus changes from a cursor.       |
+| `WS`             | `/ws`                           | Subscribe by node, subtree prefix, or everything.             |
 
 ### Error mapping
 

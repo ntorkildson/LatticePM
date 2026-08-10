@@ -7,4 +7,11 @@ coverage/
 .DS_Store
 .eslintcache
 .vitest/
+
+# Playwright run artifacts: traces, failure screenshots, and the last-run marker.
+# The screenshots that are deliverables live in docs/screenshots and are committed.
+test-results/
+playwright-report/
+blob-report/
+.playwright/
 pgdata/

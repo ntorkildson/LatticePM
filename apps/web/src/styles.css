@@ -1,0 +1,59 @@
+@import 'tailwindcss';
+
+/**
+ * Dark, and only dark.
+ *
+ * Not a `dark:` variant on every utility and not a toggle nobody flips: the studio works in a
+ * dark editor all day and a light mode here would be an unused code path that still had to be
+ * kept correct. If it is ever wanted it is a token swap, because every colour below is a token.
+ */
+@theme {
+  --color-surface: #0b0d10;
+  --color-surface-1: #12151a;
+  --color-surface-2: #191d24;
+  --color-surface-3: #222831;
+  --color-line: #2a313b;
+  --color-ink: #e6e9ef;
+  --color-ink-dim: #98a2b3;
+  --color-ink-faint: #6b7480;
+  --color-accent: #6ea8fe;
+  --color-accent-dim: #2b4b7d;
+  --color-danger: #f26d6d;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-family:
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    Roboto,
+    'Helvetica Neue',
+    Arial,
+    sans-serif;
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* A search box that repaints on every keystroke must never be waiting on a scrollbar. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line) transparent;
+}
+
+::selection {
+  background: var(--color-accent-dim);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}

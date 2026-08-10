@@ -392,6 +392,13 @@ export const archivedNodesWireSchema = z.object({
 });
 export type ArchivedNodesWire = z.infer<typeof archivedNodesWireSchema>;
 
+export const unarchivedNodesWireSchema = z.object({
+  node: nodeWireSchema,
+  restored: z.number().int().min(0),
+  eventSeq: seqStringSchema,
+});
+export type UnarchivedNodesWire = z.infer<typeof unarchivedNodesWireSchema>;
+
 export const patchedNodeWireSchema = z.object({
   node: nodeWireSchema,
   /** One per event the patch emitted, in order. Empty when the patch was a no-op. */
@@ -423,6 +430,7 @@ export type EventAckWire = z.infer<typeof eventAckWireSchema>;
 
 export const facetListWireSchema = z.object({ facets: z.array(nodeFacetWireSchema) });
 export const edgeListWireSchema = z.object({ edges: z.array(edgeWireSchema) });
+export const principalListWireSchema = z.object({ principals: z.array(principalWireSchema) });
 export const workflowListWireSchema = z.object({ workflows: z.array(workflowSchema) });
 export const nodeKindListWireSchema = z.object({ nodeKinds: z.array(nodeKindSchema) });
 export const facetVocabularyWireSchema = z.object({

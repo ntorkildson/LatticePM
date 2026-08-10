@@ -470,11 +470,43 @@ export async function moveNode(ctx: OperationContext, input: MoveNodeInput): Pro
 
   const fromPath = target.path;
   const toPath = childPath(newParent?.path ?? null, newSlug);
+  const newSortKey = input.sortKey ?? target.sortKey;
+  const reordered = newSortKey !== target.sortKey;
 
-  if (fromPath === toPath) {
+  if (fromPath === toPath && !reordered) {
     // Nothing changed. Writing an alias to itself and an event describing no change would both
     // be lies in the log, so this is a genuine no-op.
     return { node: target, fromPath, toPath, rewritten: 0, eventSeq: 0n };
+  }
+
+  if (fromPath === toPath) {
+    // A pure reorder among the same siblings. No path changes, so no alias, no subtree rewrite,
+    // and no slug collision to check — `sort_key` is only ever compared within one parent.
+    await exec
+      .update(node)
+      .set({ sortKey: newSortKey, updatedAt: sql`now()` })
+      .where(eq(node.id, target.id));
+
+    const [moved] = await exec.select().from(node).where(eq(node.id, target.id)).limit(1);
+    if (!moved) throw new Error(`node ${target.id} vanished during reorder`);
+
+    const seq = await appendEvent(exec, {
+      actorId: ctx.principal.id,
+      nodeId: target.id,
+      kind: 'node.moved',
+      payload: {
+        from_path: fromPath,
+        to_path: toPath,
+        from_parent_id: target.parentId,
+        to_parent_id: target.parentId,
+        renamed: false,
+        reparented: false,
+        reordered: true,
+        descendants_rewritten: 0,
+      },
+    });
+
+    return { node: rowToNode(moved), fromPath, toPath, rewritten: 0, eventSeq: seq };
   }
 
   const newParentId = newParent?.id ?? null;
@@ -513,7 +545,7 @@ export async function moveNode(ctx: OperationContext, input: MoveNodeInput): Pro
 
   await exec
     .update(node)
-    .set({ parentId: newParentId, slug: newSlug, updatedAt: sql`now()` })
+    .set({ parentId: newParentId, slug: newSlug, sortKey: newSortKey, updatedAt: sql`now()` })
     .where(eq(node.id, target.id));
 
   const [updated] = await exec.select().from(node).where(eq(node.id, target.id)).limit(1);
@@ -532,6 +564,7 @@ export async function moveNode(ctx: OperationContext, input: MoveNodeInput): Pro
       // — a UI toast, an integration that rewrites links — read this rather than diffing paths.
       renamed: newSlug !== target.slug,
       reparented: newParentId !== target.parentId,
+      reordered,
       descendants_rewritten: Math.max(rewritten - 1, 0),
     },
   });
@@ -632,6 +665,75 @@ export async function archiveNode(
   const [updated] = await exec.select().from(node).where(eq(node.id, target.id)).limit(1);
   if (!updated) throw new Error(`node ${target.id} vanished during archive`);
   return { node: rowToNode(updated), archived, eventSeq };
+}
+
+export interface UnarchivedNodes {
+  node: Node;
+  restored: number;
+  eventSeq: bigint;
+}
+
+/**
+ * Undo an archive.
+ *
+ * The interesting question is *which* nodes to restore, and the answer falls out of how archive
+ * works rather than needing a record of it. `archiveNode` sets `archived_at = now()` — the
+ * transaction timestamp, identical across every row one call touches — and only where
+ * `archived_at IS NULL`, so the set a given archive created is exactly the subtree rows sharing
+ * the target's `archived_at`. Restoring that set leaves anything archived earlier, or separately,
+ * archived. An undo that silently resurrected work somebody archived last month would be worse
+ * than no undo at all.
+ *
+ * Nothing here is subtree-optional: an archive that skipped descendants archived one row, and
+ * that one row is the only one carrying the timestamp.
+ */
+export async function unarchiveNode(
+  ctx: OperationContext,
+  input: { node: NodeRef },
+): Promise<UnarchivedNodes> {
+  const { exec } = ctx;
+  const target = (await resolveNodeRef(exec, input.node)).node;
+  authorize(ctx, 'write', target);
+
+  if (target.archivedAt === null) {
+    throw new ValidationError(`node '${target.path}' is not archived`, { nodeId: target.id });
+  }
+
+  // An archived node under a still-archived parent would come back unreachable by navigation,
+  // which is the same inconsistency archive's subtree default exists to prevent.
+  if (target.parentId !== null) {
+    const [parent] = await exec.select().from(node).where(eq(node.id, target.parentId)).limit(1);
+    if (parent !== undefined && parent.archivedAt !== null) {
+      throw new ConflictError(
+        `cannot restore '${target.path}': its parent is archived — restore the parent first`,
+        { nodeId: target.id, parentId: target.parentId },
+      );
+    }
+  }
+
+  // The timestamp is compared in SQL, never round-tripped through JavaScript: `now()` has
+  // microsecond precision and a `Date` has milliseconds, so a bound parameter would be a
+  // truncated value that matches nothing.
+  const result = await exec.execute(sql`
+    UPDATE node SET archived_at = NULL, updated_at = now()
+     WHERE node.path <@ ${target.path}::ltree
+       AND node.archived_at = (SELECT n.archived_at FROM node n WHERE n.id = ${target.id}::uuid)
+  `);
+  const restored = result.rowCount ?? 0;
+
+  const eventSeq = await appendEvent(exec, {
+    actorId: ctx.principal.id,
+    nodeId: target.id,
+    kind: 'node.unarchived',
+    payload: {
+      path: target.path,
+      restored_count: restored,
+    },
+  });
+
+  const [updated] = await exec.select().from(node).where(eq(node.id, target.id)).limit(1);
+  if (!updated) throw new Error(`node ${target.id} vanished during unarchive`);
+  return { node: rowToNode(updated), restored, eventSeq };
 }
 
 export interface StateChange {

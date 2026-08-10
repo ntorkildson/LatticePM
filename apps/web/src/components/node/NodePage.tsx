@@ -1,0 +1,408 @@
+import { useEffect, useState } from 'react';
+import type { Node } from '@lattice/schema';
+import { useNode, useNodeEvents, usePrincipals } from '../../api/queries.js';
+import { usePatchNode } from '../../api/mutations.js';
+import { describeError } from '../../lib/errors.js';
+import { nodeHref, pathCrumbs, useNavigate } from '../../lib/router.js';
+import { useToasts } from '../toast.js';
+import { StateBadge, useWorkflowIndex } from '../state.js';
+import { EdgePanel } from './EdgePanel.js';
+import { EventLog } from './EventLog.js';
+import { FacetPanel } from './FacetPanel.js';
+
+/**
+ * The node page.
+ *
+ * One node, everything about it, and nothing about its subtree — the tree is next to it and
+ * answers that question already.
+ *
+ * The state picker is built from the node's own workflow, fetched by id, never from a list in
+ * this file. That is the visible consequence of D2: two nodes open side by side can offer
+ * completely different state sets, and neither is special-cased.
+ */
+export function NodePage({ nodeRef }: { nodeRef: string }): React.JSX.Element {
+  const navigate = useNavigate();
+  const toasts = useToasts();
+  const workflows = useWorkflowIndex();
+  const resolved = useNode(nodeRef);
+  const patch = usePatchNode();
+
+  const node = resolved.data?.node;
+
+  /**
+   * A stale path is data, not an error.
+   *
+   * The SDK surfaces an alias hit as `viaAlias` rather than following it, so the URL in the
+   * address bar can be corrected to the canonical path. Without this, a bookmark to a renamed
+   * node keeps working but keeps *saying* the old name, and the two drift apart forever.
+   */
+  useEffect(() => {
+    if (resolved.data?.viaAlias !== true || node === undefined) return;
+    toasts.push({
+      tone: 'info',
+      message: `${resolved.data.requestedPath ?? 'That path'} has moved to ${node.path}.`,
+    });
+    navigate(nodeHref(node.path));
+  }, [resolved.data, node, navigate, toasts]);
+
+  if (resolved.isLoading) return <div className="p-6 text-ink-dim">Loading…</div>;
+  if (resolved.isError) {
+    return (
+      <div className="p-6 text-danger" role="alert">
+        {describeError(resolved.error)}
+      </div>
+    );
+  }
+  if (node === undefined) return <div className="p-6 text-ink-dim">Nothing here.</div>;
+
+  const workflow = workflows.byId.get(node.workflowId);
+
+  const apply = (patchBody: Parameters<typeof patch.mutate>[0]['patch']): void => {
+    patch.mutate(
+      { nodeId: node.id, patch: patchBody },
+      { onError: (error) => toasts.push({ tone: 'error', message: describeError(error) }) },
+    );
+  };
+
+  return (
+    <article className="flex h-full min-h-0 flex-col overflow-auto" data-testid="node-page">
+      <header className="border-b border-line px-6 py-4">
+        <Breadcrumb path={node.path} />
+        <EditableTitle
+          key={node.id + node.title}
+          value={node.title}
+          onCommit={(title) => apply({ title })}
+        />
+        <div className="mt-3 flex flex-wrap items-center gap-4 text-[12px]">
+          <StatePicker node={node} onPick={(state) => apply({ state })} />
+          <Field label="kind">
+            <span className="rounded bg-surface-2 px-1.5 py-0.5">{node.kind}</span>
+          </Field>
+          <SlugEditor
+            key={`${node.id}-${node.slug}`}
+            node={node}
+            onCommit={(slug) => apply({ slug })}
+          />
+          <Field label="workflow">
+            <span className="text-ink-dim">{workflow?.label ?? '…'}</span>
+          </Field>
+          <AssigneePicker node={node} onPick={(assigneeId) => apply({ assigneeId })} />
+          <Field label="id">
+            <code className="text-[11px] text-ink-faint">{node.id}</code>
+          </Field>
+        </div>
+      </header>
+
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-6 p-6 lg:grid-cols-[minmax(0,1fr)_320px]">
+        <div className="flex min-w-0 flex-col gap-6">
+          <section>
+            <SectionTitle>Objective</SectionTitle>
+            <EditableText
+              key={`${node.id}-objective`}
+              value={node.objective ?? ''}
+              placeholder="What does done look like?"
+              onCommit={(objective) => apply({ objective: objective === '' ? null : objective })}
+            />
+          </section>
+
+          <section>
+            <SectionTitle>Notes</SectionTitle>
+            <EditableText
+              key={`${node.id}-body`}
+              value={node.body ?? ''}
+              placeholder="Anything longer."
+              rows={6}
+              onCommit={(body) => apply({ body: body === '' ? null : body })}
+            />
+          </section>
+
+          {/*
+            Chat lives here and is deliberately not built. The channel exists — it was created in
+            the same transaction as the node and its id is the node id — but D3 puts messages
+            outside M1, and a half-built message list would be the worst of both.
+          */}
+          <section
+            className="rounded border border-dashed border-line p-4 text-ink-faint"
+            data-testid="chat-placeholder"
+          >
+            <SectionTitle>Channel</SectionTitle>
+            <p className="mt-1 text-[12px]">
+              This node owns a channel already — `channel.id` is this node's id. Posting and reading
+              are not in Milestone 1, so the space is reserved rather than filled.
+            </p>
+          </section>
+        </div>
+
+        <aside className="flex min-w-0 flex-col gap-6">
+          <FacetPanel node={node} />
+          <EdgePanel node={node} />
+          <EventLogPanel node={node} />
+        </aside>
+      </div>
+    </article>
+  );
+}
+
+function EventLogPanel({ node }: { node: Node }): React.JSX.Element {
+  const events = useNodeEvents(node.id);
+  return (
+    <section>
+      <SectionTitle>Recent activity</SectionTitle>
+      <EventLog events={events.data ?? []} loading={events.isLoading} />
+    </section>
+  );
+}
+
+function Breadcrumb({ path }: { path: string }): React.JSX.Element {
+  const crumbs = pathCrumbs(path);
+  return (
+    <nav aria-label="Breadcrumb" data-testid="breadcrumb" className="text-[12px] text-ink-faint">
+      {crumbs.map((crumb, index) => (
+        <span key={crumb.path}>
+          {index > 0 && <span className="px-1">/</span>}
+          <a href={nodeHref(crumb.path)} className="font-mono hover:text-accent">
+            {crumb.label}
+          </a>
+        </span>
+      ))}
+    </nav>
+  );
+}
+
+/**
+ * The state picker.
+ *
+ * Options come from the node's workflow — its labels, its colours, its order. When the workflow
+ * enforces transitions, the states that are not reachable from here are shown disabled rather
+ * than hidden, because "why can I not set this" is a better question to be able to ask than
+ * "where did that option go".
+ */
+function StatePicker({
+  node,
+  onPick,
+}: {
+  node: Node;
+  onPick: (state: string) => void;
+}): React.JSX.Element {
+  const workflows = useWorkflowIndex();
+  const workflow = workflows.byId.get(node.workflowId);
+  const [open, setOpen] = useState(false);
+
+  const allowed = (key: string): boolean => {
+    if (workflow === undefined || !workflow.enforceTransitions) return true;
+    if (key === node.state) return true;
+    return workflow.transitions.some((t) => t.fromState === node.state && t.toState === key);
+  };
+
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        data-testid="state-picker"
+        className="flex items-center gap-1 rounded hover:bg-surface-2"
+        onClick={() => setOpen((current) => !current)}
+      >
+        <StateBadge node={node} index={workflows} />
+        <span className="text-ink-faint">▾</span>
+      </button>
+      {open && (
+        <ul
+          role="listbox"
+          data-testid="state-options"
+          className="absolute z-20 mt-1 min-w-40 rounded border border-line bg-surface-2 py-1 shadow-xl"
+        >
+          {(workflow?.states ?? []).map((state) => {
+            const enabled = allowed(state.key);
+            return (
+              <li key={state.key}>
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={state.key === node.state}
+                  disabled={!enabled}
+                  title={enabled ? state.category : 'not a permitted transition from here'}
+                  className={`flex w-full items-center gap-2 px-2 py-1 text-left ${
+                    enabled ? 'hover:bg-surface-3' : 'cursor-not-allowed opacity-40'
+                  }`}
+                  onClick={() => {
+                    setOpen(false);
+                    if (state.key !== node.state) onPick(state.key);
+                  }}
+                >
+                  <span
+                    className="size-2 rounded-full"
+                    style={{ backgroundColor: state.color ?? '#64748b' }}
+                  />
+                  <span>{state.label}</span>
+                  <span className="ml-auto text-[10px] text-ink-faint">{state.category}</span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The path segment.
+ *
+ * Separate from the title on purpose, because they are separate things: the title is prose and
+ * changing it costs nothing, while the slug is the last segment of the path and changing it *is*
+ * a move — it rewrites the path of every descendant and leaves an alias behind so every old path
+ * and every stored reference still resolves. Hiding that behind the title field would make a
+ * cheap edit and an expensive one look identical.
+ */
+function SlugEditor({
+  node,
+  onCommit,
+}: {
+  node: Node;
+  onCommit: (slug: string) => void;
+}): React.JSX.Element {
+  const [draft, setDraft] = useState(node.slug);
+  return (
+    <Field label="slug">
+      <input
+        data-testid="node-slug"
+        aria-label="Path segment"
+        size={Math.max(6, draft.length)}
+        className="rounded border border-transparent bg-surface-2 px-1.5 py-0.5 font-mono outline-none focus:border-accent"
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={() => {
+          const trimmed = draft.trim();
+          if (trimmed !== '' && trimmed !== node.slug) onCommit(trimmed);
+          else setDraft(node.slug);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') event.currentTarget.blur();
+          if (event.key === 'Escape') {
+            setDraft(node.slug);
+            event.currentTarget.blur();
+          }
+        }}
+      />
+    </Field>
+  );
+}
+
+function AssigneePicker({
+  node,
+  onPick,
+}: {
+  node: Node;
+  onPick: (assigneeId: string | null) => void;
+}): React.JSX.Element {
+  const principals = usePrincipals();
+  const assignable = (principals.data ?? []).filter(
+    (principal) => principal.disabledAt === null || principal.id === node.assigneeId,
+  );
+
+  return (
+    <Field label="assignee">
+      <select
+        data-testid="assignee-picker"
+        aria-label="Assignee"
+        className="rounded border border-line bg-surface-2 px-1.5 py-0.5"
+        value={node.assigneeId ?? ''}
+        onChange={(event) => onPick(event.target.value === '' ? null : event.target.value)}
+      >
+        <option value="">unassigned</option>
+        {assignable.map((principal) => (
+          <option key={principal.id} value={principal.id}>
+            {principal.displayName} ({principal.handle})
+          </option>
+        ))}
+      </select>
+    </Field>
+  );
+}
+
+function Field({
+  label,
+  children,
+}: {
+  label: string;
+  children: React.ReactNode;
+}): React.JSX.Element {
+  return (
+    <span className="flex items-center gap-1.5">
+      <span className="text-ink-faint">{label}</span>
+      {children}
+    </span>
+  );
+}
+
+export function SectionTitle({ children }: { children: React.ReactNode }): React.JSX.Element {
+  return (
+    <h2 className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-ink-faint">
+      {children}
+    </h2>
+  );
+}
+
+function EditableTitle({
+  value,
+  onCommit,
+}: {
+  value: string;
+  onCommit: (value: string) => void;
+}): React.JSX.Element {
+  const [draft, setDraft] = useState(value);
+  return (
+    <input
+      data-testid="node-title"
+      aria-label="Node title"
+      className="mt-1 w-full bg-transparent text-2xl font-semibold text-ink outline-none focus:bg-surface-2"
+      value={draft}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={() => {
+        const trimmed = draft.trim();
+        if (trimmed !== '' && trimmed !== value) onCommit(trimmed);
+        else setDraft(value);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') event.currentTarget.blur();
+        if (event.key === 'Escape') {
+          setDraft(value);
+          event.currentTarget.blur();
+        }
+      }}
+    />
+  );
+}
+
+function EditableText({
+  value,
+  placeholder,
+  rows = 2,
+  onCommit,
+}: {
+  value: string;
+  placeholder: string;
+  rows?: number;
+  onCommit: (value: string) => void;
+}): React.JSX.Element {
+  const [draft, setDraft] = useState(value);
+  return (
+    <textarea
+      rows={rows}
+      aria-label={placeholder}
+      placeholder={placeholder}
+      className="w-full resize-y rounded border border-line bg-surface-1 px-2 py-1.5 outline-none focus:border-accent"
+      value={draft}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={() => {
+        if (draft !== value) onCommit(draft.trim());
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') {
+          setDraft(value);
+          event.currentTarget.blur();
+        }
+      }}
+    />
+  );
+}

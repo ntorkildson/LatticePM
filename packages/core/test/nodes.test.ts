@@ -349,6 +349,83 @@ describe('archiveNode', () => {
   });
 });
 
+describe('unarchiveNode', () => {
+  it('restores exactly what one archive call archived, and nothing archived earlier', async () => {
+    const root = await h.service.createNode(h.nate, { title: 'Game', kind: 'area' });
+    const older = await h.service.createNode(h.nate, {
+      parent: { id: root.node.id },
+      title: 'Retired',
+      kind: 'feature',
+    });
+    const child = await h.service.createNode(h.nate, {
+      parent: { id: root.node.id },
+      title: 'Inventory',
+      kind: 'feature',
+    });
+    await h.service.createNode(h.nate, {
+      parent: { id: child.node.id },
+      title: 'UI',
+      kind: 'feature',
+    });
+
+    // Archived separately, and earlier. An undo of the later archive must leave this alone.
+    await h.service.archiveNode(h.nate, { node: { id: older.node.id } });
+    const archived = await h.service.archiveNode(h.nate, { node: { id: root.node.id } });
+    expect(archived.archived).toBe(3);
+
+    const restored = await h.service.unarchiveNode(h.nate, { node: { id: root.node.id } });
+    expect(restored.restored).toBe(3);
+    expect(restored.node.archivedAt).toBeNull();
+
+    const live = await h.service.getSubtree(h.nate, { id: root.node.id }, { depth: 3 });
+    expect(live.map((entry) => entry.node.path).sort()).toEqual([
+      'Game',
+      'Game.Inventory',
+      'Game.Inventory.UI',
+    ]);
+
+    const stillArchived = await h.service.getNode(h.nate, { id: older.node.id });
+    expect(stillArchived.node.archivedAt).not.toBeNull();
+  });
+
+  it('refuses to restore a node whose parent is still archived', async () => {
+    const root = await h.service.createNode(h.nate, { title: 'Game', kind: 'area' });
+    const child = await h.service.createNode(h.nate, {
+      parent: { id: root.node.id },
+      title: 'Inventory',
+      kind: 'feature',
+    });
+    await h.service.archiveNode(h.nate, { node: { id: root.node.id } });
+
+    await expect(h.service.unarchiveNode(h.nate, { node: { id: child.node.id } })).rejects.toThrow(
+      ConflictError,
+    );
+  });
+
+  it('refuses a node that is not archived', async () => {
+    const root = await h.service.createNode(h.nate, { title: 'Game', kind: 'area' });
+    await expect(h.service.unarchiveNode(h.nate, { node: { id: root.node.id } })).rejects.toThrow(
+      ValidationError,
+    );
+  });
+
+  it('emits node.unarchived with the count', async () => {
+    const root = await h.service.createNode(h.nate, { title: 'Game', kind: 'area' });
+    await h.service.createNode(h.nate, {
+      parent: { id: root.node.id },
+      title: 'Inventory',
+      kind: 'feature',
+    });
+    await h.service.archiveNode(h.nate, { node: { id: root.node.id } });
+    await h.service.unarchiveNode(h.nate, { node: { id: root.node.id } });
+
+    const events = await h.service.listEvents(h.nate, { nodeId: root.node.id });
+    const unarchived = events.filter((e) => e.kind === 'node.unarchived');
+    expect(unarchived).toHaveLength(1);
+    expect(unarchived[0]!.payload.restored_count).toBe(2);
+  });
+});
+
 describe('slug derivation', () => {
   it('turns a title into PascalCase', async () => {
     const created = await h.service.createNode(h.nate, {

@@ -18,6 +18,7 @@ import {
   resolvedNodeWireSchema,
   setFacetInputSchema,
   subtreeWireSchema,
+  unarchivedNodesWireSchema,
   edgeListWireSchema,
   encodeEdge,
   encodeNodeBrief,
@@ -365,6 +366,37 @@ export function registerNodeRoutes(router: Router): void {
           node: encodeNode(archived.node),
           archived: archived.archived,
           eventSeq: archived.eventSeq.toString(),
+        },
+      };
+    },
+  );
+
+  router.add(
+    {
+      method: 'POST',
+      url: '/nodes/:ref/unarchive',
+      operationId: 'unarchiveNode',
+      summary: 'Undo an archive',
+      description:
+        'Restores exactly the rows one archive call archived, identified by the `archived_at` they share — work archived earlier or separately stays archived. Refused with `409` when the node’s parent is still archived, because the result would be unreachable by navigation.',
+      tags: ['nodes'],
+      params: refParams,
+      body: z.object({}),
+      responses: [
+        { status: 200, schema: unarchivedNodesWireSchema, description: 'The restored node.' },
+      ],
+      errors: [400, 401, 403, 404, 409],
+      idempotent: true,
+    },
+    async ({ params, principal, deps }) => {
+      const restored = await deps.service.unarchiveNode(principal, {
+        node: nodeRefFromParam(params.ref),
+      });
+      return {
+        body: {
+          node: encodeNode(restored.node),
+          restored: restored.restored,
+          eventSeq: restored.eventSeq.toString(),
         },
       };
     },

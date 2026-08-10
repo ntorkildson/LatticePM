@@ -1,4 +1,5 @@
 export * from './primitives.js';
+export * from './sort-key.js';
 export * from './workflow.js';
 export * from './node.js';
 export * from './facet.js';

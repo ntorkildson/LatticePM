@@ -7,6 +7,7 @@ import {
   decodeNode,
   decodeNodeBrief,
   decodeNodeFacet,
+  decodePrincipal,
   edgeListWireSchema,
   eventAckWireSchema,
   eventPageWireSchema,
@@ -23,9 +24,12 @@ import {
   nodeListWireSchema,
   nodeSnapshotSchema,
   patchedNodeWireSchema,
+  principalListWireSchema,
+  principalWireSchema,
   resolvedNodeWireSchema,
   searchResponseSchema,
   subtreeWireSchema,
+  unarchivedNodesWireSchema,
   workflowListWireSchema,
   workflowSchema,
   type AddFacetValuesInput,
@@ -47,6 +51,7 @@ import {
   type NodeRef,
   type NodeSnapshot,
   type PatchNodeInput,
+  type Principal,
   type SearchResponse,
   type StateRollup,
   type UpdateWorkflowInput,
@@ -254,7 +259,7 @@ export class LatticeClient {
 
     move: async (
       ref: NodeRefLike,
-      input: { newParent?: NodeRef | null; newSlug?: string },
+      input: { newParent?: NodeRef | null; newSlug?: string; sortKey?: string },
       options?: RequestOptions,
     ): Promise<MoveResult> => {
       const response = await this.http.request(
@@ -296,6 +301,53 @@ export class LatticeClient {
         archived: response.data.archived,
         eventSeq: BigInt(response.data.eventSeq),
       };
+    },
+
+    /**
+     * Undo an archive.
+     *
+     * Restores exactly what one archive call archived — the subtree rows sharing that call's
+     * `archived_at` — so an undo cannot resurrect work somebody archived last month.
+     */
+    unarchive: async (
+      ref: NodeRefLike,
+      options?: RequestOptions,
+    ): Promise<{ node: Node; restored: number; eventSeq: bigint }> => {
+      const response = await this.http.request(
+        'POST',
+        `/nodes/${refSegment(ref)}/unarchive`,
+        unarchivedNodesWireSchema,
+        { body: {}, ...(options === undefined ? {} : { options }) },
+      );
+      return {
+        node: decodeNode(response.data.node),
+        restored: response.data.restored,
+        eventSeq: BigInt(response.data.eventSeq),
+      };
+    },
+  };
+
+  // -------------------------------------------------------------------------
+  // Principals
+  // -------------------------------------------------------------------------
+
+  readonly principals = {
+    /**
+     * Who this credential is.
+     *
+     * The cheapest way to answer "is my token still good, and whose is it" without guessing from
+     * the status code of an unrelated call. A client in dev mode gets the dev principal back,
+     * which is how it can say so out loud rather than pretending it is signed in.
+     */
+    me: async (): Promise<Principal> => {
+      const response = await this.http.request('GET', '/principals/me', principalWireSchema);
+      return decodePrincipal(response.data);
+    },
+
+    /** The directory, for an assignee picker. Disabled principals included; filter them yourself. */
+    list: async (): Promise<Principal[]> => {
+      const response = await this.http.request('GET', '/principals', principalListWireSchema);
+      return response.data.principals.map(decodePrincipal);
     },
   };
 
