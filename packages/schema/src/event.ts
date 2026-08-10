@@ -19,6 +19,7 @@ export const EVENT_KINDS = [
   'facet.set',
   'facet.removed',
   'edge.created',
+  'edge.deleted',
   'message.posted',
 ] as const;
 export const eventKindSchema = z.enum(EVENT_KINDS);

@@ -3,7 +3,40 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./app": "./src/app.ts"
+  },
   "scripts": {
-    "typecheck": "echo 'no sources yet' && exit 0"
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts",
+    "openapi": "tsx scripts/write-openapi.ts",
+    "token": "tsx scripts/issue-token.ts",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@fastify/websocket": "^11.3.0",
+    "@lattice/core": "workspace:*",
+    "@lattice/db": "workspace:*",
+    "@lattice/schema": "workspace:*",
+    "drizzle-orm": "^0.44.6",
+    "fastify": "^5.11.3",
+    "pg": "^8.16.3",
+    "zod": "^3.25.76",
+    "zod-to-json-schema": "^3.25.2"
+  },
+  "devDependencies": {
+    "@lattice/sdk": "workspace:*",
+    "@types/pg": "^8.15.5",
+    "@types/ws": "^8.18.1",
+    "tsx": "^4.20.7",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.4",
+    "ws": "^8.21.3"
   }
 }

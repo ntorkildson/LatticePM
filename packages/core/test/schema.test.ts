@@ -36,7 +36,13 @@ describe('migrations', () => {
     const pool = createPool({ connectionString: testDatabaseUrl() });
     try {
       const files = await loadMigrations();
-      expect(files.map((f) => f.name)).toEqual(['0001_init.sql', '0002_core_registry.sql']);
+      // The first two are this workstream's and their order is load-bearing: the registry seed
+      // needs the tables. Later migrations are other workstreams' and are asserted as applied
+      // rather than enumerated, so adding one does not fail an unrelated suite.
+      expect(files.map((f) => f.name).slice(0, 2)).toEqual([
+        '0001_init.sql',
+        '0002_core_registry.sql',
+      ]);
 
       const result = await migrate(pool);
       expect(result.applied).toEqual([]);

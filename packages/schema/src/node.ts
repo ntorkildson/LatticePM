@@ -54,21 +54,36 @@ export const createNodeInputSchema = z.object({
 });
 export type CreateNodeInput = z.infer<typeof createNodeInputSchema>;
 
-export const moveNodeInputSchema = z
-  .object({
-    node: nodeRefSchema,
-    /**
-     * The new parent. Omit to keep the current parent. Pass `null` explicitly to promote the
-     * node to a root — D1 allows any number of roots, so this is a normal operation.
-     */
-    newParent: nodeRefSchema.nullable().optional(),
-    /** The new last path segment. Omit to keep the current slug. */
-    newSlug: slugSchema.optional(),
-  })
-  .refine(
-    (input) => input.newParent !== undefined || input.newSlug !== undefined,
-    'moveNode requires newParent, newSlug, or both',
-  );
+/**
+ * What a move changes, without the node it changes.
+ *
+ * Split out from `moveNodeInputSchema` because the HTTP adapter takes the node from the URL and
+ * the rest from the body, and `.omit()` is unavailable once `.refine()` has wrapped an object.
+ * One definition, two assemblies.
+ */
+export const moveNodeFieldsSchema = z.object({
+  /**
+   * The new parent. Omit to keep the current parent. Pass `null` explicitly to promote the
+   * node to a root — D1 allows any number of roots, so this is a normal operation.
+   */
+  newParent: nodeRefSchema.nullable().optional(),
+  /** The new last path segment. Omit to keep the current slug. */
+  newSlug: slugSchema.optional(),
+});
+
+const MOVE_REQUIRES_A_CHANGE = 'moveNode requires newParent, newSlug, or both';
+const movesSomething = (input: { newParent?: unknown; newSlug?: unknown }): boolean =>
+  input.newParent !== undefined || input.newSlug !== undefined;
+
+/** The body of `POST /nodes/:ref/move`; the node comes from the URL. */
+export const moveNodeBodySchema = moveNodeFieldsSchema.refine(
+  movesSomething,
+  MOVE_REQUIRES_A_CHANGE,
+);
+
+export const moveNodeInputSchema = moveNodeFieldsSchema
+  .extend({ node: nodeRefSchema })
+  .refine(movesSomething, MOVE_REQUIRES_A_CHANGE);
 export type MoveNodeInput = z.infer<typeof moveNodeInputSchema>;
 
 export const renameNodeInputSchema = z.object({

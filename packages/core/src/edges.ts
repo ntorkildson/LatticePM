@@ -2,7 +2,14 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { edge, node, type Executor } from '@lattice/db';
 import type { CreateEdgeInput, Edge, EdgeKind, NodeRef } from '@lattice/schema';
 import { authorize, type OperationContext } from './context.js';
-import { ConflictError, CycleError, PG_ERRCODE, ValidationError, pgErrorCode } from './errors.js';
+import {
+  ConflictError,
+  CycleError,
+  NotFoundError,
+  PG_ERRCODE,
+  ValidationError,
+  pgErrorCode,
+} from './errors.js';
 import { appendEvent } from './events.js';
 import { resolveNodeRef } from './nodes.js';
 
@@ -145,6 +152,40 @@ export async function createEdge(
     },
     eventSeq,
   };
+}
+
+/**
+ * Delete an edge by id.
+ *
+ * Edges are the one thing in this system that is hard-deleted rather than archived: a link
+ * filed by mistake carries no history worth keeping, and leaving a tombstone would mean every
+ * dependency query has to filter one. The `edge.deleted` event is the record that it happened.
+ */
+export async function deleteEdge(ctx: OperationContext, id: string): Promise<{ eventSeq: bigint }> {
+  const { exec } = ctx;
+
+  const [row] = await exec.select().from(edge).where(eq(edge.id, id)).limit(1);
+  if (!row) throw new NotFoundError(`edge ${id} not found`, { id });
+
+  const dst = (await resolveNodeRef(exec, { id: row.dstId })).node;
+  authorize(ctx, 'write', dst);
+
+  await exec.delete(edge).where(eq(edge.id, id));
+
+  const eventSeq = await appendEvent(exec, {
+    actorId: ctx.principal.id,
+    // Attributed to the destination, matching `edge.created`: the node whose blockers changed.
+    nodeId: row.dstId,
+    kind: 'edge.deleted',
+    payload: {
+      edge_id: row.id,
+      kind: row.kind,
+      src_id: row.srcId,
+      dst_id: row.dstId,
+    },
+  });
+
+  return { eventSeq };
 }
 
 export interface ListEdgesOptions {

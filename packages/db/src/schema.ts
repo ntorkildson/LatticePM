@@ -304,6 +304,59 @@ export const lens = pgTable('lens', {
   pinned: boolean('pinned').notNull().default(false),
 });
 
+// ---------------------------------------------------------------------------
+// Transport-owned tables (migration 0003)
+// ---------------------------------------------------------------------------
+// Bearer tokens and idempotency records exist because there is an HTTP API. `packages/core`
+// never reads either one; they are defined here because the typed query layer has one home.
+
+export const apiToken = pgTable(
+  'api_token',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    principalId: uuid('principal_id')
+      .notNull()
+      .references(() => principal.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    /** sha256 hex of the presented secret. The plaintext is never stored. */
+    tokenHash: text('token_hash').notNull().unique(),
+    prefix: text('prefix').notNull(),
+    /** Reserved for §7.5 scopes. Nothing reads it yet, and nothing pretends to enforce it. */
+    scope: jsonb('scope')
+      .notNull()
+      .default(sql`'{}'::jsonb`)
+      .$type<Record<string, unknown>>(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  },
+  (t) => [index('api_token_principal').on(t.principalId)],
+);
+
+export const idempotencyKey = pgTable(
+  'idempotency_key',
+  {
+    principalId: uuid('principal_id')
+      .notNull()
+      .references(() => principal.id, { onDelete: 'cascade' }),
+    key: text('key').notNull(),
+    requestHash: text('request_hash').notNull(),
+    method: text('method').notNull(),
+    path: text('path').notNull(),
+    status: text('status').notNull().$type<'in_progress' | 'completed'>(),
+    responseStatus: integer('response_status'),
+    responseBody: jsonb('response_body').$type<unknown>(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.principalId, t.key] })],
+);
+
+export type ApiTokenRow = typeof apiToken.$inferSelect;
+export type IdempotencyKeyRow = typeof idempotencyKey.$inferSelect;
+
 export type NodeRow = typeof node.$inferSelect;
 export type NodeInsert = typeof node.$inferInsert;
 export type EventRow = typeof event.$inferSelect;
