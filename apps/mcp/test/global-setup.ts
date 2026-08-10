@@ -1,6 +1,6 @@
 import pg from 'pg';
 import { createPool, migrate } from '@lattice/db';
-import { DEFAULT_TEST_DATABASE_URL } from './helpers/config.js';
+import { testDatabaseUrl } from './helpers/config.js';
 
 /**
  * Drop, create, and migrate the MCP test database.
@@ -10,11 +10,11 @@ import { DEFAULT_TEST_DATABASE_URL } from './helpers/config.js';
  * authenticates against — is re-proved to apply cleanly rather than assumed.
  */
 export default async function setup(): Promise<void> {
-  const url = process.env.TEST_DATABASE_URL ?? DEFAULT_TEST_DATABASE_URL;
+  const url = testDatabaseUrl();
   const target = new URL(url);
   const databaseName = decodeURIComponent(target.pathname.replace(/^\//, ''));
   if (databaseName.length === 0) {
-    throw new Error(`TEST_DATABASE_URL has no database name: ${url}`);
+    throw new Error(`the resolved test database URL has no database name: ${url}`);
   }
 
   const adminUrl = new URL(url);
