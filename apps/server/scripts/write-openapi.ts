@@ -12,7 +12,8 @@ import { buildServer } from '../src/app.js';
  * for reviewing an API change as a diff.
  */
 async function main(): Promise<void> {
-  const target = resolve(process.argv[2] ?? 'openapi.json');
+  // pnpm passes its own `--` separator through; skip it so `-- openapi.json` works.
+  const target = resolve(process.argv.slice(2).find((arg) => arg !== '--') ?? 'openapi.json');
 
   // Realtime off and no listener: this only needs the route table, and starting a
   // `LISTEN/NOTIFY` connection to generate a document would be theatre.
