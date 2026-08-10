@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { sortKeyBetween } from '@lattice/sdk';
 import { createApiHarness, raw, type ApiHarness } from './helpers/harness.js';
 
 /**
@@ -244,6 +245,40 @@ describe('node endpoints', () => {
 
     expect(await h.client.nodes.children('Game')).toHaveLength(0);
     expect(await h.client.nodes.children('Game', { includeArchived: true })).toHaveLength(1);
+  });
+
+  it('undoes an archive, restoring the same subtree', async () => {
+    await seedTree();
+
+    await h.client.nodes.archive('Game.Inventory');
+    const restored = await h.client.nodes.unarchive('Game.Inventory');
+
+    expect(restored.restored).toBe(2);
+    expect(restored.node.archivedAt).toBeNull();
+    expect(await h.client.nodes.children('Game')).toHaveLength(1);
+  });
+
+  it('refuses to unarchive a node that is not archived', async () => {
+    await seedTree();
+    await expect(h.client.nodes.unarchive('Game.Inventory')).rejects.toMatchObject({
+      code: 'validation',
+    });
+  });
+
+  it('reorders a node among its siblings without changing any path', async () => {
+    await seedTree();
+    await h.client.nodes.create({ parent: { path: 'Game' }, title: 'Audio', kind: 'area' });
+
+    const before = await h.client.nodes.children('Game');
+    expect(before.map((n) => n.slug)).toEqual(['Inventory', 'Audio']);
+
+    const moved = await h.client.nodes.move('Game.Audio', {
+      sortKey: sortKeyBetween(null, before[0]!.sortKey),
+    });
+    expect(moved.fromPath).toBe(moved.toPath);
+
+    const after = await h.client.nodes.children('Game');
+    expect(after.map((n) => n.slug)).toEqual(['Audio', 'Inventory']);
   });
 
   it('rejects a reference that is neither a uuid nor a path with 400', async () => {

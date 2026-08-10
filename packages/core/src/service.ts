@@ -16,6 +16,7 @@ import {
   setFacetInputSchema,
   setStateInputSchema,
   nodeRefSchema,
+  unarchiveNodeInputSchema,
   updateWorkflowInputSchema,
   uuidSchema,
   type Event,
@@ -61,10 +62,12 @@ import {
   moveNode,
   renameNode,
   setState,
+  unarchiveNode,
   type ArchivedNodes,
   type CreatedNode,
   type MovedNode,
   type StateChange,
+  type UnarchivedNodes,
 } from './nodes.js';
 import { listPrincipals } from './principals.js';
 import { loadWorkflow, loadWorkflowByKey } from './workflows.js';
@@ -180,6 +183,12 @@ export class LatticeService {
   async archiveNode(principal: Principal, input: unknown): Promise<ArchivedNodes> {
     const parsed = archiveNodeInputSchema.parse(input);
     return this.transaction(principal, (ctx) => archiveNode(ctx, parsed));
+  }
+
+  /** Undo an archive: restores exactly the rows that one archive call archived. */
+  async unarchiveNode(principal: Principal, input: unknown): Promise<UnarchivedNodes> {
+    const parsed = unarchiveNodeInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => unarchiveNode(ctx, parsed));
   }
 
   async setState(principal: Principal, input: unknown): Promise<StateChange> {

@@ -118,6 +118,15 @@ export const archiveNodeInputSchema = z.object({
 });
 export type ArchiveNodeInput = z.infer<typeof archiveNodeInputSchema>;
 
+/**
+ * Undo an archive.
+ *
+ * No `includeDescendants`: the set restored is the set that one archive call created, identified
+ * by the `archived_at` those rows share, so there is nothing for a caller to choose.
+ */
+export const unarchiveNodeInputSchema = z.object({ node: nodeRefSchema });
+export type UnarchiveNodeInput = z.infer<typeof unarchiveNodeInputSchema>;
+
 /** Counts of descendants by state category. Every category is present, zero-filled. */
 export const stateRollupSchema = z.object({
   open: z.number().int().min(0),

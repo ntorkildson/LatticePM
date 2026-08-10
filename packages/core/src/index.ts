@@ -35,10 +35,12 @@ export {
   renameNode,
   resolveNodeRef,
   setState,
+  unarchiveNode,
   type ArchivedNodes,
   type CreatedNode,
   type MovedNode,
   type StateChange,
+  type UnarchivedNodes,
 } from './nodes.js';
 
 export { patchNode, type PatchedNode } from './patch.js';

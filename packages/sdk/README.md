@@ -100,16 +100,16 @@ use the `ws` package or a test double.
 
 ## Surface
 
-| Group        | Methods                                                                                    |
-| ------------ | ------------------------------------------------------------------------------------------ |
-| `nodes`      | `listRoots` `get` `getByPath` `children` `tree` `create` `patch` `move` `rename` `archive` |
-| `principals` | `me` `list`                                                                                |
-| `facets`     | `list` `set` `remove` `vocabulary` `createKey` `addValues`                                 |
-| `edges`      | `create` `delete` `listForNode`                                                            |
-| `workflows`  | `list` `get` `create` `update`                                                             |
-| `nodeKinds`  | `list` `create`                                                                            |
-| `events`     | `list`                                                                                     |
-| top level    | `health` `ready` `search` `searchSnapshot` `searchDeltas` `openApi` `subscribe` `setToken` |
+| Group        | Methods                                                                                                |
+| ------------ | ------------------------------------------------------------------------------------------------------ |
+| `nodes`      | `listRoots` `get` `getByPath` `children` `tree` `create` `patch` `move` `rename` `archive` `unarchive` |
+| `principals` | `me` `list`                                                                                            |
+| `facets`     | `list` `set` `remove` `vocabulary` `createKey` `addValues`                                             |
+| `edges`      | `create` `delete` `listForNode`                                                                        |
+| `workflows`  | `list` `get` `create` `update`                                                                         |
+| `nodeKinds`  | `list` `create`                                                                                        |
+| `events`     | `list`                                                                                                 |
+| top level    | `health` `ready` `search` `searchSnapshot` `searchDeltas` `openApi` `subscribe` `setToken`             |
 
 `nodes.move()` also takes a `sortKey`, which is where a dragged row goes among its siblings.
 Compute it with `sortKeyBetween(keyAbove, keyBelow)`, exported from this package — the same

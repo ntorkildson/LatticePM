@@ -27,6 +27,7 @@ import {
   resolvedNodeWireSchema,
   searchResponseSchema,
   subtreeWireSchema,
+  unarchivedNodesWireSchema,
   workflowListWireSchema,
   workflowSchema,
   type AddFacetValuesInput,
@@ -267,6 +268,29 @@ export class LatticeClient {
       return {
         node: decodeNode(response.data.node),
         archived: response.data.archived,
+        eventSeq: BigInt(response.data.eventSeq),
+      };
+    },
+
+    /**
+     * Undo an archive.
+     *
+     * Restores exactly what one archive call archived — the subtree rows sharing that call's
+     * `archived_at` — so an undo cannot resurrect work somebody archived last month.
+     */
+    unarchive: async (
+      ref: NodeRefLike,
+      options?: RequestOptions,
+    ): Promise<{ node: Node; restored: number; eventSeq: bigint }> => {
+      const response = await this.http.request(
+        'POST',
+        `/nodes/${refSegment(ref)}/unarchive`,
+        unarchivedNodesWireSchema,
+        { body: {}, ...(options === undefined ? {} : { options }) },
+      );
+      return {
+        node: decodeNode(response.data.node),
+        restored: response.data.restored,
         eventSeq: BigInt(response.data.eventSeq),
       };
     },

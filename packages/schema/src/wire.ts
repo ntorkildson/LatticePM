@@ -192,6 +192,13 @@ export const archivedNodesWireSchema = z.object({
 });
 export type ArchivedNodesWire = z.infer<typeof archivedNodesWireSchema>;
 
+export const unarchivedNodesWireSchema = z.object({
+  node: nodeWireSchema,
+  restored: z.number().int().min(0),
+  eventSeq: seqStringSchema,
+});
+export type UnarchivedNodesWire = z.infer<typeof unarchivedNodesWireSchema>;
+
 export const patchedNodeWireSchema = z.object({
   node: nodeWireSchema,
   /** One per event the patch emitted, in order. Empty when the patch was a no-op. */
