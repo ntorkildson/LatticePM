@@ -108,7 +108,27 @@ use the `ws` package or a test double.
 | `workflows` | `list` `get` `create` `update`                                                             |
 | `nodeKinds` | `list` `create`                                                                            |
 | `events`    | `list`                                                                                     |
-| top level   | `health` `ready` `search` `openApi` `subscribe` `setToken`                                 |
+| top level   | `health` `ready` `search` `searchSnapshot` `searchDeltas` `openApi` `subscribe` `setToken` |
 
-`search` returns `unavailable: true` until `@lattice/search` is mounted on the server — that is
-deliberately distinguishable from "no results".
+`search` runs the §6.4 query language server-side, over messages. A term the parser cannot
+understand is dropped and reported in `errors` rather than failing the request, so a typo narrows
+the results instead of erasing them. `unavailable: true` means the server was built without a
+search engine at all, which stays distinguishable from "no results".
+
+Node hits come from a client-side index, which is the hybrid of §6.2 — the node corpus is small
+enough to ship, and searching it locally costs no round trip:
+
+```ts
+import { LocalNodeProvider, SnapshotSync } from '@lattice/search';
+
+const provider = new LocalNodeProvider();
+const sync = new SnapshotSync(provider, {
+  fetchSnapshot: () => client.searchSnapshot(),
+  fetchDeltas: (after, limit) => client.searchDeltas(after, { limit }),
+  subscribe: (onDelta) => client.subscribe({ onEvent: () => {}, onNodeDelta: onDelta }).close,
+});
+await sync.start();
+```
+
+`subscribe()` carries `nodeDelta` frames alongside the event frames on the socket it already has.
+Omit `onNodeDelta` and they are ignored.

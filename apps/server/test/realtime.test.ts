@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import type { Event } from '@lattice/schema';
+import type { Event, NodeDelta } from '@lattice/schema';
+import { ALL, LocalNodeProvider, decodeSnapshot } from '@lattice/search';
 import type { Subscription, WebSocketLike } from '@lattice/sdk';
 import { createApiHarness, type ApiHarness } from './helpers/harness.js';
 
@@ -49,10 +50,12 @@ describe('realtime', () => {
 
   function collect(subscriptionOptions: Parameters<typeof h.client.subscribe>[0]): {
     events: Event[];
+    deltas: NodeDelta[];
     errors: unknown[];
     subscription: Subscription;
   } {
     const events: Event[] = [];
+    const deltas: NodeDelta[] = [];
     const errors: unknown[] = [];
     const subscription = h.client.subscribe({
       ...subscriptionOptions,
@@ -60,9 +63,13 @@ describe('realtime', () => {
         events.push(event);
         subscriptionOptions.onEvent(event);
       },
+      onNodeDelta: (delta) => {
+        deltas.push(delta);
+        subscriptionOptions.onNodeDelta?.(delta);
+      },
       onError: (error) => errors.push(error),
     });
-    return { events, errors, subscription };
+    return { events, deltas, errors, subscription };
   }
 
   it('delivers live events to an all-scope subscriber, in seq order', async () => {
@@ -281,6 +288,192 @@ describe('realtime', () => {
     await expect(unauthenticated.ready()).rejects.toThrow();
     expect(unauthenticated.status).toBe('unauthenticated');
     unauthenticated.close();
+  });
+
+  /**
+   * `nodeDelta` frames: the client search index, kept live on the socket it already has.
+   *
+   * The invariant under test is the one `SnapshotSync` cannot work without — a delta's `prevSeq`
+   * equals the previous delta's `seq` — and it has to hold on the *socket*, not only on the HTTP
+   * replay, because the two feeds interleave in a real client. The chain is per subscription
+   * rather than per server, which the third test is here to pin down.
+   */
+  describe('nodeDelta frames', () => {
+    it('travels alongside the events, chained from the version at subscribe time', async () => {
+      const before = await h.client.searchSnapshot();
+      const seen: Event[] = [];
+      const { deltas, subscription } = collect({ onEvent: (event) => seen.push(event) });
+
+      try {
+        await subscription.ready();
+
+        const game = await h.client.nodes.create({ title: 'Game', slug: 'Game', kind: 'area' });
+        await h.client.nodes.create({
+          parent: { id: game.node.id },
+          title: 'Audio',
+          slug: 'Audio',
+          kind: 'area',
+        });
+        await h.client.nodes.patch(game.node.id, { objective: 'ship the slice' });
+
+        await until(
+          'three deltas',
+          () => deltas,
+          (received) => received.length === 3,
+        );
+
+        // Every event brought its delta: the corpus never lags the log on this socket.
+        expect(deltas.map((delta) => delta.seq)).toEqual(seen.map((event) => event.seq.toString()));
+
+        let expectedPrev = BigInt(before.version);
+        for (const delta of deltas) {
+          expect(delta.prevSeq).toBe(expectedPrev.toString());
+          expectedPrev = BigInt(delta.seq);
+        }
+
+        expect(deltas[0]!.upserts.map((row) => row.path)).toEqual(['Game']);
+        expect(deltas[2]!.upserts[0]!.objective).toBe('ship the slice');
+      } finally {
+        subscription.close();
+      }
+    });
+
+    it('expands a subtree move, which writes one event but changes every descendant path', async () => {
+      const game = await h.client.nodes.create({ title: 'Game', slug: 'Game', kind: 'area' });
+      await h.client.nodes.create({ title: 'Systems', slug: 'Systems', kind: 'area' });
+      const inventory = await h.client.nodes.create({
+        parent: { id: game.node.id },
+        title: 'Inventory',
+        slug: 'Inventory',
+        kind: 'feature',
+      });
+      await h.client.nodes.create({
+        parent: { id: inventory.node.id },
+        title: 'UI',
+        slug: 'UI',
+        kind: 'task',
+      });
+
+      const provider = new LocalNodeProvider();
+      provider.loadSnapshot(await h.client.searchSnapshot());
+
+      const { deltas, subscription } = collect({ onEvent: () => undefined });
+
+      try {
+        await subscription.ready();
+        await h.client.nodes.move(inventory.node.id, { newParent: { path: 'Systems' } });
+
+        await until(
+          'the move delta',
+          () => deltas,
+          (received) => received.length === 1,
+        );
+
+        // One event, two rows: the moved node and the descendant whose path was rewritten.
+        expect(deltas[0]!.upserts.map((row) => row.path).sort()).toEqual([
+          'Systems.Inventory',
+          'Systems.Inventory.UI',
+        ]);
+        expect(provider.applyDelta(deltas[0]!)).toBe('applied');
+        expect(provider.version).toBe(BigInt(deltas[0]!.seq));
+
+        // The index that followed the socket agrees with one built from scratch. Without the
+        // subtree expansion it would still be holding `Game.Inventory.UI`.
+        const fresh = decodeSnapshot(await h.client.searchSnapshot());
+        const live = provider.querySync(ALL, { includeArchived: true }).results;
+        expect(live.map((result) => result.path).sort()).toEqual(
+          fresh.docs.map((doc) => doc.path).sort(),
+        );
+      } finally {
+        subscription.close();
+      }
+    });
+
+    it('chains per subscription, so a scoped subscriber never gets a gap it cannot fill', async () => {
+      await h.client.nodes.create({ title: 'Game', slug: 'Game', kind: 'area' });
+      const systems = await h.client.nodes.create({
+        title: 'Systems',
+        slug: 'Systems',
+        kind: 'area',
+      });
+
+      const everything = collect({ onEvent: () => undefined });
+      const scoped = collect({
+        scope: { mode: 'subtree', path: 'Systems' },
+        onEvent: () => undefined,
+      });
+
+      try {
+        await Promise.all([everything.subscription.ready(), scoped.subscription.ready()]);
+        const anchor = BigInt((await h.client.searchSnapshot()).version);
+
+        // Outside the scoped subscription. Only the all-scope client hears about it.
+        await h.client.nodes.create({ title: 'Tech', slug: 'Tech', kind: 'area' });
+        // Inside it. Both hear about this one.
+        const inScope = await h.client.nodes.create({
+          parent: { id: systems.node.id },
+          title: 'Build',
+          slug: 'Build',
+          kind: 'feature',
+        });
+
+        await until(
+          'both clients to settle',
+          () => [everything.deltas.length, scoped.deltas.length],
+          ([a, b]) => a === 2 && b === 1,
+        );
+
+        const shared = inScope.eventSeq.toString();
+        expect(everything.deltas[1]!.seq).toBe(shared);
+        expect(scoped.deltas[0]!.seq).toBe(shared);
+
+        // The same event, and the two clients need *different* `prevSeq` for it. The all-scope
+        // client chains onto the Tech write it received; the scoped client never saw that write,
+        // so its chain has to reach back past it. A single server-wide counter would give the
+        // scoped client a `prevSeq` naming a delta it does not have — a permanent gap, and a
+        // resync loop.
+        expect(everything.deltas[1]!.prevSeq).toBe(everything.deltas[0]!.seq);
+        expect(scoped.deltas[0]!.prevSeq).toBe(anchor.toString());
+        expect(scoped.deltas[0]!.prevSeq).not.toBe(everything.deltas[1]!.prevSeq);
+      } finally {
+        scoped.subscription.close();
+        everything.subscription.close();
+      }
+    });
+
+    it('replays deltas for the events a reconnecting subscriber missed', async () => {
+      const cursor = BigInt((await h.client.searchSnapshot()).version);
+
+      // Written while nobody is listening, exactly as if the socket had been down.
+      const game = await h.client.nodes.create({ title: 'Game', slug: 'Game', kind: 'area' });
+      await h.client.nodes.patch(game.node.id, { objective: 'catch up' });
+
+      const { deltas, subscription } = collect({
+        afterSeq: cursor,
+        onEvent: () => undefined,
+      });
+
+      try {
+        await subscription.ready();
+        await until(
+          'the replayed deltas',
+          () => deltas,
+          (received) => received.length === 2,
+        );
+
+        let expectedPrev = cursor;
+        for (const delta of deltas) {
+          expect(delta.prevSeq).toBe(expectedPrev.toString());
+          expectedPrev = BigInt(delta.seq);
+        }
+        // Deltas on the replay path too, not only on the live one. Without them a reconnecting
+        // client's index would keep whatever rows changed while it was gone, because a later
+        // delta only carries the rows its own event touched.
+        expect(deltas[1]!.upserts[0]!.objective).toBe('catch up');
+      } finally {
+        subscription.close();
+      }
+    });
   });
 
   it('keeps the notify payload well inside the 8000-byte limit by sending an envelope only', async () => {

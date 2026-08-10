@@ -2,7 +2,7 @@ import type { Database } from '@lattice/db';
 import type { LatticeService } from '@lattice/core';
 import type { Authenticator } from './auth.js';
 import type { ServerConfig } from './config.js';
-import type { QueryParser, SearchProvider } from './search-seam.js';
+import type { QueryParser, SearchEngine } from './search-seam.js';
 import type { EventBus } from './realtime/bus.js';
 
 /**
@@ -17,9 +17,15 @@ export interface AppDeps {
   db: Database;
   service: LatticeService;
   authenticator: Authenticator;
-  /** Null until `@lattice/search` is mounted. `/search` reports `unavailable` while it is. */
-  search: SearchProvider | null;
-  /** Null for the same reason: the §6.4 parser ships with the search package. */
+  /**
+   * The search module, or null for a server built without one.
+   *
+   * Null is a real configuration, not a leftover: the WebSocket suites build servers with
+   * `search: null` because they have no use for it, and `/search` answers `unavailable: true`
+   * rather than pretending to have found nothing.
+   */
+  search: SearchEngine | null;
+  /** Null in lockstep with `search`: the §6.4 parser ships with the search package. */
   parseQuery: QueryParser | null;
   /** Realtime fanout. Null when the server is built without a listener (some tests). */
   bus: EventBus | null;

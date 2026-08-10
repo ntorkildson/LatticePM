@@ -53,6 +53,9 @@ importers:
       '@lattice/schema':
         specifier: workspace:*
         version: link:../../packages/schema
+      '@lattice/search':
+        specifier: workspace:*
+        version: link:../../packages/search
       drizzle-orm:
         specifier: ^0.44.6
         version: 0.44.7(@types/pg@8.21.0)(pg@8.23.0)

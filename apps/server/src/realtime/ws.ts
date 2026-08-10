@@ -11,6 +11,7 @@ import {
 import { extractBearer } from '../auth.js';
 import { formatZodError } from '../errors.js';
 import type { AppDeps } from '../deps.js';
+import { buildDeltaEntriesForSeqs, type DeltaEntry } from '../search/corpus.js';
 import type { EventEnvelope } from './bus.js';
 
 /**
@@ -48,6 +49,20 @@ interface Subscription {
   /** The cursor the client subscribed with: it already has everything at or below this. */
   floorSeq: bigint | null;
   /**
+   * The `seq` of the last `nodeDelta` sent on this subscription, which is the next delta's
+   * `prevSeq`.
+   *
+   * Per subscription rather than per server, because that chain has to line up with *this*
+   * client's index version. Two clients at different cursors watching the same writes need
+   * different `prevSeq` values for the same event, and a shared counter would hand at least one
+   * of them a gap it could not fill — most obviously two subscribers with different scopes,
+   * where one never receives the delta the other's chain would name.
+   *
+   * Zero on an empty log, which is the version `encodeSnapshot` gives an empty corpus, so a
+   * client that snapshotted a fresh database can apply the very first delta.
+   */
+  deltaSeq: bigint;
+  /**
    * Recently delivered sequence numbers, for exact deduplication.
    *
    * A high-water mark would be simpler and would be wrong. `seq` is assigned when a row is
@@ -59,6 +74,39 @@ interface Subscription {
   delivered: Set<string>;
   replaying: boolean;
   buffer: Event[];
+}
+
+/**
+ * Chain a run of corpus changes onto a subscription and send them.
+ *
+ * `prevSeq` is taken from `subscription.deltaSeq` and advanced as each frame goes out, which is
+ * the one invariant `SnapshotSync` on the other end depends on: a delta's `prevSeq` equals the
+ * previous delta's `seq`, so a gap is detectable exactly even though `event.seq` has holes in it.
+ *
+ * Entries are filtered to those the subscription actually accepted, so a subtree subscriber
+ * gets a chain over its own subtree rather than a chain with holes it can never fill.
+ */
+function emitDeltas(
+  connection: Connection,
+  subscription: Subscription,
+  entries: readonly DeltaEntry[],
+): void {
+  const ordered = [...entries].sort((a, b) => (a.seq < b.seq ? -1 : a.seq > b.seq ? 1 : 0));
+  for (const entry of ordered) {
+    if (entry.seq <= subscription.deltaSeq) continue;
+    const prevSeq = subscription.deltaSeq;
+    connection.send({
+      type: 'nodeDelta',
+      subscriptions: [subscription.id],
+      delta: {
+        seq: entry.seq.toString(),
+        prevSeq: prevSeq.toString(),
+        upserts: entry.upserts,
+        deletes: entry.deletes,
+      },
+    });
+    subscription.deltaSeq = entry.seq;
+  }
 }
 
 function alreadyDelivered(subscription: Subscription, seq: bigint): boolean {
@@ -208,6 +256,11 @@ export class WebSocketHub {
       scope: frame.scope,
       lastSeq: floorSeq,
       floorSeq,
+      // Without a cursor, the client has no index version to chain from, so the chain starts at
+      // "now": the highest seq at subscribe time is exactly the version a snapshot taken at this
+      // moment would carry. Reading it here rather than lazily is what keeps a write that lands
+      // during the handshake from producing a delta whose `prevSeq` nothing matches.
+      deltaSeq: floorSeq ?? (await this.#maxSeq(connection.principal)) ?? 0n,
       delivered: new Set(),
       replaying: frame.afterSeq !== undefined,
       buffer: [],
@@ -251,14 +304,54 @@ export class WebSocketHub {
     const buffered = subscription.buffer;
     subscription.buffer = [];
     buffered.sort((a, b) => (a.seq < b.seq ? -1 : a.seq > b.seq ? 1 : 0));
+    const flushed: bigint[] = [];
     for (const event of buffered) {
       if (alreadyDelivered(subscription, event.seq)) continue;
       markDelivered(subscription, event.seq);
+      flushed.push(event.seq);
       connection.send({
         type: 'event',
         subscriptions: [subscription.id],
         event: encodeEvent(event),
       });
+    }
+    await this.#sendDeltas(connection, subscription, flushed);
+  }
+
+  /**
+   * Build and send the corpus deltas for a run of delivered events.
+   *
+   * Every event a subscription receives is followed by its delta, replayed and live alike. The
+   * alternative — deltas only on the live path — would leave a reconnecting client's index
+   * carrying whatever rows changed while it was gone, since a later delta only carries the rows
+   * *its own* event touched.
+   *
+   * A failure here is swallowed on purpose. The corpus index is a convenience layered on the
+   * event stream; losing a delta costs the client a resync, while letting the error escape would
+   * cost it the event delivery this socket exists for.
+   */
+  async #sendDeltas(
+    connection: Connection,
+    subscription: Subscription,
+    seqs: readonly bigint[],
+  ): Promise<void> {
+    if (seqs.length === 0) return;
+    try {
+      const entries = await buildDeltaEntriesForSeqs(this.#deps.db, seqs);
+      emitDeltas(connection, subscription, entries);
+    } catch {
+      // Deliberately silent: the client's own recovery is to notice the gap on the next delta
+      // and refill it from `GET /search/deltas`, which is the same path it uses after a
+      // disconnect. There is nothing this end can usefully do that the client cannot.
+    }
+  }
+
+  /** Highest issued `seq`, or null on an empty log. Used to anchor a cursorless delta chain. */
+  async #maxSeq(principal: Principal): Promise<bigint | null> {
+    try {
+      return await this.#deps.service.maxEventSeq(principal);
+    } catch {
+      return null;
     }
   }
 
@@ -289,6 +382,11 @@ export class WebSocketHub {
         event: encodeEvent(event),
       });
     }
+    await this.#sendDeltas(
+      connection,
+      subscription,
+      events.map((event) => event.seq),
+    );
 
     return { count: events.length, truncated: events.length === REPLAY_PAGE };
   }
@@ -360,6 +458,16 @@ export class WebSocketHub {
       return;
     }
 
+    /**
+     * Which `seq` values each subscription actually accepted.
+     *
+     * Deltas are chained onto exactly these, not onto the whole batch: a subscription that was
+     * mid-replay buffered its events instead of taking them, and one that had already seen a
+     * `seq` dropped it. Chaining a delta onto an event the client did not receive would hand it
+     * a `prevSeq` that matches nothing it has.
+     */
+    const accepted = new Map<Subscription, { connection: Connection; seqs: bigint[] }>();
+
     for (const event of events) {
       const entry = pending.get(event.seq.toString());
       if (entry === undefined) continue;
@@ -374,12 +482,39 @@ export class WebSocketHub {
           }
           if (alreadyDelivered(subscription, event.seq)) return false;
           markDelivered(subscription, event.seq);
+          const record = accepted.get(subscription);
+          if (record === undefined) {
+            accepted.set(subscription, { connection: target.connection, seqs: [event.seq] });
+          } else {
+            record.seqs.push(event.seq);
+          }
           return true;
         });
         if (live.length > 0) {
           target.connection.send({ type: 'event', subscriptions: live, event: encoded });
         }
       }
+    }
+
+    if (accepted.size === 0) return;
+
+    // One query for the whole batch, then a chain per subscription. Building entries per
+    // subscription would multiply the same read by the number of connected clients.
+    let entries: DeltaEntry[];
+    try {
+      entries = await buildDeltaEntriesForSeqs(this.#deps.db, seqs);
+    } catch {
+      return;
+    }
+    if (entries.length === 0) return;
+
+    for (const [subscription, record] of accepted) {
+      const wanted = new Set(record.seqs.map((seq) => seq.toString()));
+      emitDeltas(
+        record.connection,
+        subscription,
+        entries.filter((entry) => wanted.has(entry.seq.toString())),
+      );
     }
   }
 

@@ -3,6 +3,7 @@ import { pathSchema, principalSchema, uuidSchema, type Principal } from './primi
 import { edgeSchema, type Edge } from './edge.js';
 import { eventSchema, type Event } from './event.js';
 import { nodeFacetSchema, type NodeFacet } from './facet.js';
+import { nodeDeltaSchema } from './search.js';
 import { nodeSchema, stateRollupSchema, type Node } from './node.js';
 import { facetVocabularyEntrySchema, nodeKindSchema } from './registry.js';
 import { workflowSchema } from './workflow.js';
@@ -230,6 +231,12 @@ export const facetVocabularyWireSchema = z.object({
  * The `event` frame carries the same object `GET /events` returns, byte for byte. That is the
  * property that makes catch-up trivial: a client that dropped the socket replays over HTTP from
  * its last `seq` and feeds the results through the same handler.
+ *
+ * The `nodeDelta` frame is the same idea applied to the client's search corpus: it carries the
+ * same object `GET /search/deltas` returns, so the browser index has one apply path whether the
+ * change arrived live or was replayed after a disconnect (§6.3). It travels *alongside* the
+ * event frames on the same subscription rather than on a socket of its own, because a second
+ * socket would be a second thing to authenticate, reconnect, and keep in order.
  */
 export const wsServerFrameSchema = z.discriminatedUnion('type', [
   z.object({
@@ -252,6 +259,11 @@ export const wsServerFrameSchema = z.discriminatedUnion('type', [
     type: z.literal('event'),
     subscriptions: z.array(z.string()),
     event: eventWireSchema,
+  }),
+  z.object({
+    type: z.literal('nodeDelta'),
+    subscriptions: z.array(z.string()),
+    delta: nodeDeltaSchema,
   }),
   z.object({ type: z.literal('pong') }),
   z.object({

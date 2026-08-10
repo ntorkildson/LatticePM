@@ -69,7 +69,9 @@ two are unambiguous.
 | `GET/POST`       | `/facet-keys`             | The facet vocabulary. Nothing is seeded (D1).                 |
 | `POST`           | `/facet-keys/:key/values` | Extend a vocabulary.                                          |
 | `GET`            | `/events`                 | `?afterSeq=&limit=&nodeId=&includeSubtree=`.                  |
-| `GET`            | `/search`                 | The seam. See below.                                          |
+| `GET`            | `/search`                 | The query language of §6.4, over `@lattice/search`.           |
+| `GET`            | `/search/snapshot`        | The whole node corpus, for the client-side index.             |
+| `GET`            | `/search/deltas`          | `?after=&limit=`; ordered corpus changes from a cursor.       |
 | `WS`             | `/ws`                     | Subscribe by node, subtree prefix, or everything.             |
 
 ### Error mapping
@@ -131,11 +133,33 @@ the browser WebSocket API cannot set headers. A bad credential closes with `4401
 
 ### Search
 
-`GET /search` is written against the `SearchProvider` interface of §6.1 and mounts nothing.
-While `@lattice/search` is not injected it answers `200` with `unavailable: true` and no results,
-which a client can distinguish from "nothing matched". `src/search-seam.ts` explains why there is
-no `ILIKE` fallback hiding in this package. When the real provider lands, pass it to
-`buildServer({ search, parseQuery })`; no route changes.
+`@lattice/search` is mounted by default: `buildServer()` builds a `SearchService` over
+`PgMessageProvider` on its own pool and uses the §6.4 `parseQuery`. Pass `search`/`parseQuery` to
+compose it differently, or `null` to run without it — then `/search` answers `200` with
+`unavailable: true`, which a client can distinguish from "nothing matched". Nothing in this
+package parses a query or builds a `to_tsquery` string; `src/search-seam.ts` explains why there
+is no `ILIKE` fallback hiding here.
+
+The split is the hybrid of §6.2, not an omission. **Messages** are unbounded, so they stay on the
+server and `GET /search` searches them. **Nodes** are small enough to ship, so the corpus goes to
+the client and is searched there with zero network latency and a real JavaScript `RegExp`:
+
+| route                       | what it is                                                        |
+| --------------------------- | ----------------------------------------------------------------- |
+| `GET /search/snapshot`      | Every node, columnar, plus the `event.seq` it was built at.       |
+| `GET /search/deltas`        | `?after=&limit=` — ordered changes since a version.               |
+| `nodeDelta` frames on `/ws` | The same delta shape, live, on the subscription you already have. |
+
+A client loads the snapshot into `LocalNodeProvider`, follows the socket, and refills from
+`/search/deltas` after a gap. `SnapshotSync` in `@lattice/search` does all three; `client.search`,
+`client.searchSnapshot`, and `client.searchDeltas` in the SDK are the transport.
+
+Two properties are load-bearing and tested rather than asserted in prose. A snapshot's version
+and its rows come from **one** database statement, so a snapshot can never claim to be newer than
+its contents. And a delta's `prevSeq` equals the previous delta's `seq` — chained per
+subscription, because two clients at different cursors, or with different scopes, need different
+chains through the same events. `event.seq` is monotonic but not gapless, so that chain is the
+only exact gap detector there is. See `src/search/corpus.ts`.
 
 ## OpenAPI
 

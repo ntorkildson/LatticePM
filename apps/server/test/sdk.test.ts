@@ -173,7 +173,19 @@ describe('sdk end to end', () => {
       expect(seen.map((event) => event.seq)).toEqual(page.events.map((event) => event.seq));
 
       // --- search ---------------------------------------------------------
-      expect((await client.search('explosion')).unavailable).toBe(true);
+      // Mounted, so this is a real query through @lattice/search. There are no messages in this
+      // fixture and the server-side engine searches messages, so the interesting assertion is
+      // that the engine ran at all: `unavailable` false and a provider named.
+      const found = await client.search('explosion');
+      expect(found.unavailable).toBe(false);
+      expect(found.errors).toEqual([]);
+
+      // --- the client-side index ------------------------------------------
+      const snapshot = await client.searchSnapshot();
+      expect(snapshot.count).toBeGreaterThan(0);
+      expect(snapshot.columns.path).toContain('Game');
+      const deltaPage = await client.searchDeltas(BigInt(snapshot.version));
+      expect(deltaPage.deltas).toEqual([]);
 
       // --- the spec -------------------------------------------------------
       expect((await client.openApi())['openapi']).toBe('3.1.0');

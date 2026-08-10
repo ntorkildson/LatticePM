@@ -14,7 +14,15 @@ const { Pool, types } = pg;
  */
 types.setTypeParser(types.builtins.INT8, (value) => BigInt(value));
 
-export type Database = NodePgDatabase<typeof schema>;
+/**
+ * A Drizzle handle, including the pool underneath it.
+ *
+ * `$client` is on the value `drizzle()` returns but not on `NodePgDatabase`, so naming only the
+ * latter understated what a `Database` is and left callers that need the raw driver — the search
+ * module's `SqlExecutor` is one, deliberately, so that package can stay free of a driver
+ * dependency — with no way to reach it except a second connection.
+ */
+export type Database = NodePgDatabase<typeof schema> & { $client: pg.Pool };
 
 /**
  * The handle a transaction callback receives.

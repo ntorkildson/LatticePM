@@ -3,6 +3,7 @@ import {
   eventPageWireSchema,
   wsServerFrameSchema,
   type Event,
+  type NodeDelta,
   type WsSubscribeFrame,
 } from '@lattice/schema';
 import type { HttpClient } from './http.js';
@@ -51,6 +52,15 @@ export interface SubscribeOptions {
    */
   afterSeq?: bigint;
   onEvent: (event: Event) => void;
+  /**
+   * Corpus changes for a client-side search index, delivered on the same socket (§6.3).
+   *
+   * Feed these to `LocalNodeProvider.applyDelta`, or hand the whole thing to `SnapshotSync` from
+   * `@lattice/search`, which will fill a gap over HTTP and re-snapshot when it cannot. Omit the
+   * callback and the frames are ignored — a client that does not keep a local index pays only
+   * the bytes.
+   */
+  onNodeDelta?: (delta: NodeDelta) => void;
   onStatus?: (status: SubscriptionStatus) => void;
   onError?: (error: unknown) => void;
   /** Node 22 and every browser have a global `WebSocket`; override for `ws` or a test double. */
@@ -223,6 +233,14 @@ export function subscribe(http: HttpClient, options: SubscribeOptions): Subscrip
         const event = decodeEvent(frame.event);
         if (buffering) buffer.push(event);
         else deliver(event);
+        return;
+      }
+      case 'nodeDelta': {
+        // Deliberately not buffered alongside events and not deduplicated here. A delta carries
+        // its own ordering in `prevSeq`, and the consumer — `LocalNodeProvider.applyDelta`, or
+        // `SnapshotSync` above it — already answers "applied", "stale", or "gap" for exactly
+        // this reason. A second dedupe layer here could only disagree with it.
+        options.onNodeDelta?.(frame.delta);
         return;
       }
       case 'error': {

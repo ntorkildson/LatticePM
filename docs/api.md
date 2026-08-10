@@ -110,8 +110,10 @@ applied and that re-running is a no-op.
 - The web app, the CLI, and the MCP server all go through `@lattice/sdk`. Its README is the
   contract; the short version is that node references accept a UUID or a path, dates are `Date`,
   `seq` is `bigint`, and `subscribe()` already owns reconnect and catch-up.
-- Search: inject a `SearchProvider` and a query parser into `buildServer({ search, parseQuery })`.
-  The route, the response shape, and the OpenAPI operation already exist and do not change.
+- Search is wired: `buildServer()` mounts `@lattice/search` by default. `GET /search` searches
+  messages server-side; nodes are searched in the client from a synced corpus, fed by
+  `GET /search/snapshot`, `GET /search/deltas`, and `nodeDelta` frames on `/ws`. Pass
+  `search: null` to run without it. See `apps/server/README.md`.
 - MCP: call `packages/core` directly, as §7.1 requires — not back through HTTP. The service
   methods the HTTP layer uses are the ones to wrap, and `patchNode`, `listWorkflows`,
   `listNodeKinds`, and `listFacetVocabulary` were added to that surface here.

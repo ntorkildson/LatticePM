@@ -17,7 +17,9 @@ import {
   movedNodeWireSchema,
   nodeKindListWireSchema,
   nodeKindSchema,
+  nodeDeltaPageSchema,
   nodeListWireSchema,
+  nodeSnapshotSchema,
   patchedNodeWireSchema,
   resolvedNodeWireSchema,
   searchResponseSchema,
@@ -36,9 +38,11 @@ import {
   type FacetVocabularyEntry,
   type Health,
   type Node,
+  type NodeDeltaPage,
   type NodeFacet,
   type NodeKind,
   type NodeRef,
+  type NodeSnapshot,
   type PatchNodeInput,
   type SearchResponse,
   type StateRollup,
@@ -470,15 +474,62 @@ export class LatticeClient {
   /**
    * Search (§6.4).
    *
-   * `unavailable: true` means no provider is mounted yet — `@lattice/search` is a separate
-   * workstream — and is deliberately distinguishable from "no results".
+   * Server-side this searches messages; node hits come from the client-side index, which is fed
+   * by `searchSnapshot` and `searchDeltas` below. A UI merges the two through `SearchService`
+   * from `@lattice/search` — the same merge layer the server uses — so the hybrid is one ranked
+   * list rather than two.
+   *
+   * A term the parser cannot understand is dropped and reported in `errors`, never fatal: a typo
+   * narrows the results instead of erasing them. `unavailable: true` means the server was built
+   * without a search engine at all, which stays distinguishable from "no results".
    */
   async search(
     q: string,
-    options: { limit?: number; cursor?: string; kind?: 'node' | 'message' } = {},
+    options: {
+      limit?: number;
+      cursor?: string;
+      kind?: 'node' | 'message';
+      includeArchived?: boolean;
+    } = {},
   ): Promise<SearchResponse> {
     const response = await this.http.request('GET', '/search', searchResponseSchema, {
-      query: { q, limit: options.limit, cursor: options.cursor, kind: options.kind },
+      query: {
+        q,
+        limit: options.limit,
+        cursor: options.cursor,
+        kind: options.kind,
+        includeArchived: options.includeArchived,
+      },
+    });
+    return response.data;
+  }
+
+  /**
+   * The whole node corpus, for a client-side index (§6.3).
+   *
+   * ```ts
+   * const provider = new LocalNodeProvider();
+   * provider.loadSnapshot(await client.searchSnapshot());
+   * ```
+   *
+   * Then keep it current with `searchDeltas` after a gap, and `onNodeDelta` on `subscribe()`
+   * while the socket is up. `SnapshotSync` from `@lattice/search` wires all three together if
+   * you would rather not.
+   */
+  async searchSnapshot(): Promise<NodeSnapshot> {
+    const response = await this.http.request('GET', '/search/snapshot', nodeSnapshotSchema);
+    return response.data;
+  }
+
+  /**
+   * Corpus changes since a version.
+   *
+   * The cursor is a `bigint` here and a decimal string on the wire, because it is an `event.seq`
+   * and `Number` loses it past 2^53.
+   */
+  async searchDeltas(afterSeq: bigint, options: { limit?: number } = {}): Promise<NodeDeltaPage> {
+    const response = await this.http.request('GET', '/search/deltas', nodeDeltaPageSchema, {
+      query: { after: afterSeq.toString(), limit: options.limit },
     });
     return response.data;
   }

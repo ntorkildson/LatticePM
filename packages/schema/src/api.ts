@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { nodeRefSchema, pathSchema, slugSchema, uuidSchema } from './primitives.js';
 import { edgeKindSchema } from './edge.js';
+import { seqCursorSchema } from './search.js';
 import { stateKeySchema } from './workflow.js';
 
 /**
@@ -106,15 +107,27 @@ export const healthSchema = z.object({
 export type Health = z.infer<typeof healthSchema>;
 
 // ---------------------------------------------------------------------------
-// Search — the seam, not an implementation
+// Search — the wire shapes, not an implementation
 // ---------------------------------------------------------------------------
 
 /**
- * The query AST of §6.1. It lives in `@lattice/schema` rather than in `@lattice/search` so that
- * the HTTP layer can describe `/search` in OpenAPI without depending on a package it must not
- * reach into, and so a second provider cannot quietly grow a second AST.
+ * The query AST of §6.1.
+ *
+ * The authoritative definition is `Query` in `@lattice/search/ast`, which is where the parser
+ * and every provider live. This is the *wire* description of the same tree: it exists so the
+ * HTTP layer can describe `/search` in OpenAPI, and so a lens or an agent can send a
+ * pre-parsed query later, without `@lattice/schema` depending on `@lattice/search`.
+ *
+ * It is deliberately looser — `field` is a bare string here and a closed union there — because
+ * a schema package that had to be edited every time the parser learned a filter would be a
+ * schema package nobody edited.
+ *
+ * It is recursive, so it is not part of any route's request or response shape and must not
+ * become one: the OpenAPI generator flattens a recursive branch to `any`. See
+ * `apps/server/src/http/openapi.ts`.
  */
 export type Query =
+  | { op: 'all' }
   | { op: 'and'; terms: Query[] }
   | { op: 'or'; terms: Query[] }
   | { op: 'not'; term: Query }
@@ -122,10 +135,11 @@ export type Query =
   | { op: 'phrase'; value: string }
   | { op: 'regex'; source: string; flags: string }
   | { op: 'glob'; field: 'path'; pattern: string }
-  | { op: 'field'; field: string; cmp: string; value: string };
+  | { op: 'field'; field: string; cmp: string; value: string; key?: string };
 
 export const querySchema: z.ZodType<Query> = z.lazy(() =>
   z.union([
+    z.object({ op: z.literal('all') }),
     z.object({ op: z.literal('and'), terms: z.array(querySchema) }),
     z.object({ op: z.literal('or'), terms: z.array(querySchema) }),
     z.object({ op: z.literal('not'), term: querySchema }),
@@ -133,12 +147,47 @@ export const querySchema: z.ZodType<Query> = z.lazy(() =>
     z.object({ op: z.literal('phrase'), value: z.string() }),
     z.object({ op: z.literal('regex'), source: z.string(), flags: z.string() }),
     z.object({ op: z.literal('glob'), field: z.literal('path'), pattern: z.string() }),
-    z.object({ op: z.literal('field'), field: z.string(), cmp: z.string(), value: z.string() }),
+    z.object({
+      op: z.literal('field'),
+      field: z.string(),
+      cmp: z.string(),
+      value: z.string(),
+      key: z.string().optional(),
+    }),
   ]),
 );
 
 export const searchResultKindSchema = z.enum(['node', 'message']);
 export type SearchResultKind = z.infer<typeof searchResultKindSchema>;
+
+/**
+ * Where a term matched, as a half-open range into one field of the document.
+ *
+ * Ranges rather than pre-marked HTML because the server does not know how the client renders,
+ * and because a `<mark>` in a JSON string is a sanitising problem waiting to be forgotten.
+ */
+export const searchHighlightSchema = z.object({
+  field: z.enum(['path', 'title', 'objective', 'body', 'facet']),
+  start: z.number().int().min(0),
+  end: z.number().int().min(0),
+});
+export type SearchHighlight = z.infer<typeof searchHighlightSchema>;
+
+/**
+ * One additive contribution to a result's score.
+ *
+ * This ships to clients rather than staying a development affordance, because the ranking
+ * model's whole justification is that it can be argued with (§6.5). "Why is the thing I wanted
+ * fourth" needs an answer better than "the ranker decided", and the answer has to survive the
+ * trip over HTTP to be worth anything.
+ */
+export const searchScoreComponentSchema = z.object({
+  signal: z.string(),
+  weight: z.number(),
+  /** Human-readable: `segment 'UI'`, `title at 0`, `12 days old`. */
+  detail: z.string(),
+});
+export type SearchScoreComponent = z.infer<typeof searchScoreComponentSchema>;
 
 export const searchResultSchema = z.object({
   kind: searchResultKindSchema,
@@ -146,7 +195,14 @@ export const searchResultSchema = z.object({
   path: pathSchema.nullable(),
   title: z.string(),
   score: z.number(),
-  highlights: z.array(z.string()),
+  components: z.array(searchScoreComponentSchema),
+  highlights: z.array(searchHighlightSchema),
+  /** The provider that produced this result. Survives merging, so a hybrid list is explicable. */
+  providerId: z.string(),
+  /** Message results only: the channel's node id. */
+  channelId: uuidSchema.optional(),
+  /** A short excerpt around the match, when the provider has the text to cut one from. */
+  snippet: z.string().optional(),
 });
 export type SearchResult = z.infer<typeof searchResultSchema>;
 
@@ -155,20 +211,73 @@ export const searchQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(50),
   cursor: z.string().optional(),
   kind: searchResultKindSchema.optional(),
+  /** Archived work is excluded by default; it is rarely what a search is looking for. */
+  includeArchived: z.coerce.boolean().optional(),
 });
 export type SearchQuery = z.infer<typeof searchQuerySchema>;
+
+/**
+ * A clause a provider could not evaluate, reported rather than silently dropped.
+ *
+ * `postFiltered: true` means the provider fetched candidates and applied the clause itself —
+ * correct, just slower. `false` means the clause was ignored and the UI must say so instead of
+ * presenting the list as an answer.
+ *
+ * The clause is identified by its `op` rather than carried whole. `Query` is recursive, and
+ * nothing recursive belongs in a request or response shape here: the OpenAPI generator flattens
+ * a recursive branch to `any`, which turns a documented field into an undocumented one. The op
+ * is what a UI needs to say "regular expressions were applied after fetching, so this list may
+ * be slower than usual".
+ */
+export const searchUnsupportedSchema = z.object({
+  op: z.string(),
+  providerId: z.string(),
+  postFiltered: z.boolean(),
+});
+export type SearchUnsupported = z.infer<typeof searchUnsupportedSchema>;
+
+/** A diagnostic from the query parser: the term is dropped, the rest of the query still runs. */
+export const searchParseErrorSchema = z.object({
+  code: z.string(),
+  message: z.string(),
+  /** Half-open `[start, end)` range into the submitted query text, for underlining it. */
+  start: z.number().int().min(0),
+  end: z.number().int().min(0),
+  hint: z.string().optional(),
+});
+export type SearchParseError = z.infer<typeof searchParseErrorSchema>;
+
+/**
+ * `GET /search/deltas`.
+ *
+ * `after` is a decimal string because it is an `event.seq`, which is a Postgres bigint; a client
+ * that round-trips it through `Number` loses precision at 2^53 and would then silently replay
+ * the wrong window.
+ */
+export const searchDeltaQuerySchema = z.object({
+  after: seqCursorSchema,
+  limit: z.coerce.number().int().min(1).max(1000).optional(),
+});
+export type SearchDeltaQuery = z.infer<typeof searchDeltaQuerySchema>;
 
 export const searchResponseSchema = z.object({
   results: z.array(searchResultSchema),
   /** Opaque. Absent when the result set is exhausted. */
   cursor: z.string().nullable(),
-  /** Provider ids that contributed. Empty while `@lattice/search` is not mounted. */
+  /** Provider ids that contributed. Empty when no engine is mounted. */
   providers: z.array(z.string()),
   /**
-   * True when no provider is mounted, so a client can tell "nothing matched" from "search is
-   * not wired up yet" without guessing from an empty array.
+   * True when no search engine is mounted, so a client can tell "nothing matched" from "search
+   * is not wired up" without guessing from an empty array.
    */
   unavailable: z.boolean(),
+  /**
+   * Terms the parser could not understand. Never fatal: the offending term is dropped and the
+   * rest of the query runs, so a typo narrows the result set instead of erasing it.
+   */
+  errors: z.array(searchParseErrorSchema),
+  /** Clauses no provider could evaluate natively. See `searchUnsupportedSchema`. */
+  unsupported: z.array(searchUnsupportedSchema),
 });
 export type SearchResponse = z.infer<typeof searchResponseSchema>;
 

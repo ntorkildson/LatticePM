@@ -6,12 +6,21 @@ export { createAuthenticator, issueToken, revokeToken, hashToken } from './auth.
 export { EventBus, type EventEnvelope } from './realtime/bus.js';
 export { WebSocketHub } from './realtime/ws.js';
 export {
-  emptySearchProvider,
+  encodeSearchResult,
+  type SearchEngine,
   type SearchProvider,
   type QueryParser,
   type ResultBatch,
   type SearchDoc,
 } from './search-seam.js';
+export { createSearchEngine } from './search/engine.js';
+export {
+  buildNodeSnapshot,
+  buildNodeDeltaPage,
+  buildDeltaEntriesForSeqs,
+  chainDeltas,
+  type DeltaEntry,
+} from './search/corpus.js';
 export { buildOpenApiDocument } from './http/openapi.js';
 export type { AppDeps } from './deps.js';
 

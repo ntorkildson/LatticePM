@@ -2,6 +2,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import websocket from '@fastify/websocket';
 import { connect, type Database, type Pool } from '@lattice/db';
 import { LatticeService, type Authorizer } from '@lattice/core';
+import { parseQuery } from '@lattice/search';
 import { createAuthenticator } from './auth.js';
 import { loadConfig, type ServerConfig } from './config.js';
 import type { AppDeps } from './deps.js';
@@ -17,7 +18,8 @@ import { registerSearchRoutes } from './routes/search.js';
 import { registerSystemRoutes } from './routes/system.js';
 import { registerWorkflowRoutes } from './routes/workflows.js';
 import { renderDocsPage } from './docs.js';
-import type { QueryParser, SearchProvider } from './search-seam.js';
+import { createSearchEngine } from './search/engine.js';
+import type { QueryParser, SearchEngine } from './search-seam.js';
 
 /**
  * Assemble the server.
@@ -33,8 +35,17 @@ export interface BuildServerOptions {
   config?: Partial<ServerConfig>;
   /** Bring your own database handle; otherwise one is opened from `config.databaseUrl`. */
   db?: Database;
-  /** Inject `@lattice/search` here when it lands. Null mounts the honest empty seam. */
-  search?: SearchProvider | null;
+  /**
+   * The search engine.
+   *
+   * Omitted, one is built over this server's connection pool — `SearchService` across
+   * `PgMessageProvider`, from `@lattice/search`. Pass your own to compose it differently; pass
+   * `null` to run without search, which makes `/search` answer `unavailable: true` instead of
+   * quietly returning nothing. `/search/snapshot` and `/search/deltas` are unaffected either
+   * way: the node corpus is read from the database, not from a provider.
+   */
+  search?: SearchEngine | null;
+  /** Defaults to `parseQuery` from `@lattice/search`, in lockstep with `search`. */
   parseQuery?: QueryParser | null;
   /** Start the `LISTEN/NOTIFY` bus. On by default; off makes `/ws` replay-only. */
   realtime?: boolean;
@@ -55,18 +66,28 @@ export interface LatticeServer {
 export async function buildServer(options: BuildServerOptions = {}): Promise<LatticeServer> {
   const config: ServerConfig = { ...loadConfig(), ...options.config };
 
-  let pool: Pool | null = null;
+  let ownedPool: Pool | null = null;
   let db: Database;
   if (options.db === undefined) {
     const opened = connect({
       connectionString: config.databaseUrl,
       statementTimeoutMs: config.statementTimeoutMs,
     });
-    pool = opened.pool;
+    ownedPool = opened.pool;
     db = opened.db;
   } else {
     db = options.db;
   }
+
+  /**
+   * The driver pool behind `db`, whoever opened it.
+   *
+   * `PgMessageProvider` takes a plain `{ query(text, params) }` rather than a Drizzle handle —
+   * that is how `@lattice/search` stays free of a driver dependency — so the pool has to be
+   * reachable even when the caller supplied only a `Database`. Drizzle exposes it as `$client`,
+   * and closing it stays the responsibility of whoever opened it.
+   */
+  const pool: Pool = ownedPool ?? db.$client;
 
   const app = Fastify({
     logger: { level: config.logLevel },
@@ -94,8 +115,8 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Lat
     db,
     service,
     authenticator: createAuthenticator(db, config),
-    search: options.search ?? null,
-    parseQuery: options.parseQuery ?? null,
+    search: options.search === undefined ? createSearchEngine(pool) : options.search,
+    parseQuery: options.parseQuery === undefined ? parseQuery : options.parseQuery,
     bus,
   };
 
@@ -160,7 +181,7 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Lat
       hub.close();
       if (bus !== null) await bus.stop();
       await app.close();
-      if (pool !== null) await pool.end();
+      if (ownedPool !== null) await ownedPool.end();
     },
   };
 }
