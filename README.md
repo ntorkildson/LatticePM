@@ -21,6 +21,10 @@ None of those need a schema change, which matters when the container will be wro
 What Milestone 1 does and does not deliver, criterion by criterion, is in
 [`docs/milestone-1.md`](docs/milestone-1.md).
 
+Setting this up locally: the quickstart below is the short path. For a longer walkthrough —
+verified command by command from a fresh clone, with the version pins, the Postgres alternatives,
+and the places people get stuck — see [`docs/local-setup.md`](docs/local-setup.md).
+
 ## Prerequisites
 
 - **Node 22 or newer** (`node -v`) — the repo is ESM throughout and runs TypeScript directly
