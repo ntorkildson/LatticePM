@@ -201,6 +201,7 @@ lattice/
 │   ├── git/              # Not built yet — post-M1 webhook ingest + path rules
 │   └── perforce/         # Not built yet — post-M1 trigger + polling ingest
 └── docs/
+    ├── design-v1.md      # The original v1 design doc, with a note on what changed since
     ├── milestone-1.md    # What M1 delivers, what it does not, and the rough edges
     ├── decisions.md      # Every divergence from the v1 design doc, and why
     ├── api.md            # The API and SDK layers' divergences; a client contract
@@ -266,5 +267,8 @@ it was asked to fix an inventory bug — not to stop a colleague from reading a 
 
 ## Design doc
 
-The full v1 design is the source for everything above. Where this repo diverges from it, the
-divergence is deliberate and documented in [`docs/decisions.md`](docs/decisions.md).
+The full v1 design is the source for everything above and is checked in as
+[`docs/design-v1.md`](docs/design-v1.md) — the original document, unedited, with a note at the top
+listing the three decisions taken after it was written that the code follows instead. Where this
+repo diverges from it, the divergence is deliberate and documented in
+[`docs/decisions.md`](docs/decisions.md).
