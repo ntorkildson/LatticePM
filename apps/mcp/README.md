@@ -35,12 +35,16 @@ JSON goes out minified. Whitespace in a machine-to-machine payload is tokens spe
 ## Running it
 
 ```bash
-export DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/lattice
+export DATABASE_URL=postgres://lattice:lattice@127.0.0.1:5433/lattice
 pnpm db:migrate
-pnpm --filter @lattice/server token -- --handle inv-pm --name claude   # prints a token once
+pnpm --filter @lattice/server token -- --handle inv-pm --kind agent --name claude   # once
 export LATTICE_MCP_TOKEN=lat_...
-pnpm --filter @lattice/mcp start
+pnpm --silent --filter @lattice/mcp start
 ```
+
+`--silent` is not decoration. In stdio mode the protocol owns stdout and pnpm prints its own
+`> @lattice/mcp@0.1.0 start` banner there, which puts two non-JSON lines ahead of the first
+JSON-RPC frame. Keep the flag anywhere an MCP client launches this.
 
 The token is the same credential the HTTP server takes, from the same `api_token` table, hashed
 the same way. One token type to mint; revoking it closes both doors.
@@ -78,9 +82,9 @@ In stdio mode the protocol owns stdout. Every diagnostic in this package writes 
 
 ```bash
 claude mcp add lattice \
-  --env DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/lattice \
+  --env DATABASE_URL=postgres://lattice:lattice@127.0.0.1:5433/lattice \
   --env LATTICE_MCP_TOKEN=lat_... \
-  -- pnpm --filter @lattice/mcp start
+  -- pnpm --silent --filter @lattice/mcp start
 ```
 
 **Claude Desktop**, in `claude_desktop_config.json`:
@@ -90,10 +94,10 @@ claude mcp add lattice \
   "mcpServers": {
     "lattice": {
       "command": "pnpm",
-      "args": ["--filter", "@lattice/mcp", "start"],
+      "args": ["--silent", "--filter", "@lattice/mcp", "start"],
       "cwd": "/absolute/path/to/lattice",
       "env": {
-        "DATABASE_URL": "postgres://postgres:postgres@127.0.0.1:5432/lattice",
+        "DATABASE_URL": "postgres://lattice:lattice@127.0.0.1:5433/lattice",
         "LATTICE_MCP_TOKEN": "lat_..."
       }
     }
@@ -339,7 +343,7 @@ to ask the database which nodes match is exactly the thing that drifts.
 ## Testing
 
 ```bash
-export TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/lattice_mcp_test
+export TEST_DATABASE_URL=postgres://lattice:lattice@127.0.0.1:5433/lattice_mcp_test
 pnpm --filter @lattice/mcp test
 ```
 

@@ -28,7 +28,10 @@ What Milestone 1 does and does not deliver, criterion by criterion, is in
 - **pnpm 10** (`corepack enable pnpm`, or see <https://pnpm.io/installation>). This is a pnpm
   workspace; npm and yarn will not resolve the `workspace:*` links.
 - **Postgres 16**, with the `ltree` and `pg_trgm` extensions available. `docker compose up -d`
-  below provides one; the migrations create the extensions themselves.
+  below provides one; the migrations create the extensions themselves. Pointing at a Postgres you
+  already have works too — the role only needs to own its database, since `ltree` and `pg_trgm`
+  are trusted extensions from Postgres 13 on, plus `CREATEDB` if you want to run the test suites,
+  which create and drop databases of their own.
 - **Chromium for Playwright**, only if you want to run the end-to-end suite:
   `pnpm --filter @lattice/web exec playwright install chromium`.
 
@@ -41,7 +44,6 @@ testing are ltree path rewriting, a three-column foreign key, and two triggers.
 pnpm install
 
 docker compose up -d                # Postgres 16 on host port 5433
-cp .env.example .env
 
 export DATABASE_URL=postgres://lattice:lattice@127.0.0.1:5433/lattice
 pnpm db:migrate
@@ -50,6 +52,12 @@ pnpm db:migrate
 Port 5433 so this never fights a system Postgres on 5432. If you would rather point at a Postgres
 you already have, set `DATABASE_URL` to it and skip the compose step — nothing else assumes the
 container.
+
+Nothing here loads a `.env` file. There is no `dotenv` in this repo; every script and every app
+reads `process.env` directly, so these variables have to be exported in the shell you run the
+commands from. `.env.example` is a reference sheet for what exists and what it defaults to — copy
+it into your shell profile, a `direnv` file, or your process manager, but copying it to `.env`
+does nothing on its own.
 
 That gives you a migrated and **empty** database: no tree, no roots, no facet vocabulary. That is
 deliberate (`docs/decisions.md`, D1 — your taxonomy is yours), but it does mean there is nothing
@@ -64,7 +72,9 @@ pnpm db:template game-studio
 Templates are optional data, not defaults; nothing applies one for you and no code assumes one was
 applied. See [`packages/db/templates/README.md`](packages/db/templates/README.md).
 
-`pnpm db:reset` drops the schema and re-migrates, for when you want to start over.
+`pnpm db:reset` drops the schema and re-migrates, for when you want to start over. It drops
+_everything_ in `public`, principals and API tokens included, so a token minted before a reset
+comes back `401` afterwards and has to be reissued.
 
 ### The API server
 
@@ -81,10 +91,14 @@ socket. Every other route wants `Authorization: Bearer <token>` — the token fr
 which the server does not read from the environment; it is yours to paste into the web client or a
 `curl`.
 
-Only the token's hash is stored, so it is shown exactly once. For local poking,
+Only the token's hash is stored, so it is shown exactly once. `--kind agent` (or `service`) issues
+it against that kind of principal instead of a human one. For local poking,
 `LATTICE_AUTH_MODE=dev` treats unauthenticated requests as a principal created on demand; it warns
-on every start and is never appropriate off a laptop. Full route table, error mapping,
-idempotency, and realtime semantics: [`apps/server/README.md`](apps/server/README.md).
+on every start and is never appropriate off a laptop. It is the shortest path to a working UI —
+no token to mint and none to paste — and the trade is that it is a shortcut past authentication,
+though not past attribution: writes still land in the event log against that principal. Full route
+table, error mapping, idempotency, and realtime semantics:
+[`apps/server/README.md`](apps/server/README.md).
 
 ### The web client
 
@@ -98,13 +112,24 @@ resolved at runtime rather than baked into the bundle — `?api=http://host:port
 was stored last, then `VITE_LATTICE_API`, then `http://127.0.0.1:4000` — so one build can point at
 any server. [`apps/web/README.md`](apps/web/README.md).
 
+Two consequences of that order worth knowing before you debug the wrong thing. `?api=` writes what
+it resolved to `localStorage`, so once you have used it, `VITE_LATTICE_API` is outranked for that
+browser until you clear the key or pass `?api=` again. And there is no Vite dev proxy: the browser
+calls the API cross-origin, which works because the server's CORS default is every origin —
+narrow it with `LATTICE_CORS_ORIGINS` when that stops being what you want.
+
 ### The MCP server
 
 ```bash
 export DATABASE_URL=postgres://lattice:lattice@127.0.0.1:5433/lattice
-export LATTICE_MCP_TOKEN=lat_...       # the same kind of token, from the same script
-pnpm --filter @lattice/mcp start       # stdio, which is what MCP clients expect
+pnpm --filter @lattice/server token -- --handle mcp-agent --kind agent --name mcp
+export LATTICE_MCP_TOKEN=lat_...
+pnpm --silent --filter @lattice/mcp start   # stdio, which is what MCP clients expect
 ```
+
+`--silent` because in stdio mode the protocol owns stdout, and pnpm's own `> @lattice/mcp start`
+banner goes there too. It is the difference between a clean JSON-RPC stream and two junk lines
+ahead of the first frame, so keep the flag in whatever command you register with an MCP client.
 
 `LATTICE_MCP_TRANSPORT=http` serves Streamable HTTP on <http://127.0.0.1:4100/mcp> instead, which
 is the easier one to poke with `curl`. It calls `packages/core` directly — it is a sibling of the
@@ -119,7 +144,7 @@ continuously rather than assumed.
 
 ```bash
 export TEST_DATABASE_URL=postgres://lattice:lattice@127.0.0.1:5433/lattice_test
-pnpm test              # 688 tests: vcs, search, core, server, mcp, web
+pnpm test              # 689 tests: vcs, search, core, server, mcp, web
 ```
 
 One variable configures the whole workspace. Each suite substitutes its own database name into it
