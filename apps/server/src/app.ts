@@ -19,6 +19,8 @@ import { registerEdgeRoutes } from './routes/edges.js';
 import { registerEventRoutes } from './routes/events.js';
 import { registerNodeRoutes } from './routes/nodes.js';
 import { registerPrincipalRoutes } from './routes/principals.js';
+import { registerProposalRoutes } from './routes/proposals.js';
+import { registerTokenRoutes } from './routes/tokens.js';
 import { registerSearchRoutes } from './routes/search.js';
 import { registerSystemRoutes } from './routes/system.js';
 import { registerWorkflowRoutes } from './routes/workflows.js';
@@ -188,6 +190,8 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Lat
   registerAuthRoutes(router);
   registerNodeRoutes(router);
   registerPrincipalRoutes(router);
+  registerTokenRoutes(router);
+  registerProposalRoutes(router);
   registerWorkflowRoutes(router);
   registerEdgeRoutes(router);
   registerChatRoutes(router);

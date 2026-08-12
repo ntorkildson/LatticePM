@@ -198,6 +198,16 @@ export function buildOpenApiDocument(
           'A node’s channel: messages, threads, `#path` references, pinned Decisions, the descendant digest, and read state.',
       },
       { name: 'events', description: 'The cursored change feed.' },
+      {
+        name: 'proposals',
+        description:
+          'The human-confirmation gate (§8.5): what an agent’s destructive call becomes, and how a human approves or rejects it.',
+      },
+      {
+        name: 'tokens',
+        description:
+          'API tokens and their path scopes. A scope attenuates one credential; it never widens a principal.',
+      },
       { name: 'search', description: 'Query language of §6.4.' },
       { name: 'system', description: 'Health, readiness, and this document.' },
       { name: 'auth', description: 'Registration, sessions, passwords, and invites.' },

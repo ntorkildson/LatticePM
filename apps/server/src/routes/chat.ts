@@ -86,8 +86,8 @@ export function registerChatRoutes(router: Router): void {
       errors: [400, 401, 403, 404],
       idempotent: true,
     },
-    async ({ body, principal, deps }) => {
-      const posted = await deps.service.postMessage(principal, body);
+    async ({ body, caller, deps }) => {
+      const posted = await deps.service.postMessage(caller, body);
       return {
         status: 201,
         body: {
@@ -117,8 +117,8 @@ export function registerChatRoutes(router: Router): void {
       errors: [400, 401, 403, 404],
       idempotent: true,
     },
-    async ({ params, body, principal, deps }) => {
-      const edited = await deps.service.editMessage(principal, { id: params.id, ...body });
+    async ({ params, body, caller, deps }) => {
+      const edited = await deps.service.editMessage(caller, { id: params.id, ...body });
       return {
         body: {
           message: encodeMessage(edited.message),
@@ -146,8 +146,8 @@ export function registerChatRoutes(router: Router): void {
       errors: [400, 401, 403, 404],
       idempotent: true,
     },
-    async ({ params, principal, deps }) => {
-      const deleted = await deps.service.deleteMessage(principal, { id: params.id });
+    async ({ params, caller, deps }) => {
+      const deleted = await deps.service.deleteMessage(caller, { id: params.id });
       return { body: { eventSeq: deleted.eventSeq.toString() } };
     },
   );
@@ -173,8 +173,8 @@ export function registerChatRoutes(router: Router): void {
       errors: [400, 401, 403, 404],
       idempotent: true,
     },
-    async ({ params, body, principal, deps }) => {
-      const decided = await deps.service.decideMessage(principal, { id: params.id, ...body });
+    async ({ params, body, caller, deps }) => {
+      const decided = await deps.service.decideMessage(caller, { id: params.id, ...body });
       return { body: encodeDecided(decided) };
     },
   );
@@ -196,8 +196,8 @@ export function registerChatRoutes(router: Router): void {
       errors: [400, 401, 403, 404],
       idempotent: true,
     },
-    async ({ params, principal, deps }) => {
-      const demoted = await deps.service.undecideMessage(principal, { id: params.id });
+    async ({ params, caller, deps }) => {
+      const demoted = await deps.service.undecideMessage(caller, { id: params.id });
       return { body: encodeDecided(demoted) };
     },
   );
@@ -217,8 +217,8 @@ export function registerChatRoutes(router: Router): void {
       responses: [{ status: 200, schema: messageWireSchema, description: 'The message.' }],
       errors: [400, 401, 403, 404],
     },
-    async ({ params, principal, deps }) => ({
-      body: encodeMessage(await deps.service.getMessage(principal, params.id)),
+    async ({ params, caller, deps }) => ({
+      body: encodeMessage(await deps.service.getMessage(caller, params.id)),
     }),
   );
 
@@ -241,8 +241,8 @@ export function registerChatRoutes(router: Router): void {
       ],
       errors: [400, 401, 403, 404],
     },
-    async ({ params, principal, deps }) => {
-      const references = await deps.service.listOutboundReferences(principal, params.id);
+    async ({ params, caller, deps }) => {
+      const references = await deps.service.listOutboundReferences(caller, params.id);
       return { body: { references: references.map(encodeOutboundReference) } };
     },
   );
@@ -263,9 +263,9 @@ export function registerChatRoutes(router: Router): void {
       ],
       errors: [400, 401, 403, 404],
     },
-    async ({ params, query, principal, deps }) => {
+    async ({ params, query, caller, deps }) => {
       const page = await deps.service.listChannelMessages(
-        principal,
+        caller,
         nodeRefFromParam(params.ref),
         query,
       );
@@ -295,8 +295,8 @@ export function registerChatRoutes(router: Router): void {
       ],
       errors: [400, 401, 403, 404],
     },
-    async ({ params, query, principal, deps }) => {
-      const page = await deps.service.listDecisions(principal, nodeRefFromParam(params.ref), query);
+    async ({ params, query, caller, deps }) => {
+      const page = await deps.service.listDecisions(caller, nodeRefFromParam(params.ref), query);
       return {
         body: {
           decisions: page.decisions.map(encodeMessage),
@@ -327,9 +327,9 @@ export function registerChatRoutes(router: Router): void {
       ],
       errors: [400, 401, 403, 404],
     },
-    async ({ params, query, principal, deps }) => {
+    async ({ params, query, caller, deps }) => {
       const page = await deps.service.listInboundReferences(
-        principal,
+        caller,
         nodeRefFromParam(params.ref),
         query,
       );
@@ -363,12 +363,8 @@ export function registerChatRoutes(router: Router): void {
       ],
       errors: [400, 401, 403, 404],
     },
-    async ({ params, query, principal, deps }) => {
-      const page = await deps.service.getChannelDigest(
-        principal,
-        nodeRefFromParam(params.ref),
-        query,
-      );
+    async ({ params, query, caller, deps }) => {
+      const page = await deps.service.getChannelDigest(caller, nodeRefFromParam(params.ref), query);
       return {
         body: {
           entries: page.entries.map(encodeDigestEntry),
@@ -393,9 +389,9 @@ export function registerChatRoutes(router: Router): void {
       responses: [{ status: 200, schema: channelSettingsWireSchema, description: 'The settings.' }],
       errors: [400, 401, 403, 404],
     },
-    async ({ params, principal, deps }) => ({
+    async ({ params, caller, deps }) => ({
       body: encodeChannelSettings(
-        await deps.service.getChannelSettings(principal, nodeRefFromParam(params.ref)),
+        await deps.service.getChannelSettings(caller, nodeRefFromParam(params.ref)),
       ),
     }),
   );
@@ -420,8 +416,8 @@ export function registerChatRoutes(router: Router): void {
       errors: [400, 401, 403, 404],
       idempotent: true,
     },
-    async ({ body, principal, deps }) => {
-      const changed = await deps.service.setChannelDigest(principal, body);
+    async ({ body, caller, deps }) => {
+      const changed = await deps.service.setChannelDigest(caller, body);
       return {
         body: {
           settings: encodeChannelSettings(changed.settings),
@@ -451,8 +447,8 @@ export function registerChatRoutes(router: Router): void {
       errors: [400, 401, 403, 404],
       idempotent: true,
     },
-    async ({ body, principal, deps }) => {
-      const receipt = await deps.service.markChannelRead(principal, body);
+    async ({ body, caller, deps }) => {
+      const receipt = await deps.service.markChannelRead(caller, body);
       return {
         body: {
           channelId: receipt.channelId,
@@ -483,8 +479,8 @@ export function registerChatRoutes(router: Router): void {
       ],
       errors: [400, 401, 403],
     },
-    async ({ query, principal, deps }) => {
-      const channels = await deps.service.listUnread(principal, query);
+    async ({ query, caller, deps }) => {
+      const channels = await deps.service.listUnread(caller, query);
       return { body: { channels: channels.map(encodeChannelUnread) } };
     },
   );

@@ -1,5 +1,5 @@
-import { LatticeError, type LatticeErrorCode } from '@lattice/core';
-import type { ApiError, ApiErrorCode } from '@lattice/schema';
+import { LatticeError, ProposalRequiredError, type LatticeErrorCode } from '@lattice/core';
+import { encodeProposal, type ApiError, type ApiErrorCode } from '@lattice/schema';
 import { ZodError } from 'zod';
 
 /**
@@ -47,11 +47,11 @@ const STATUS_BY_CODE: Record<LatticeErrorCode, number> = {
    * An agent asked for a destructive operation and got a proposal instead (§8.5). The write did
    * not happen, so this is not a success; the caller was permitted to ask, so it is not a
    * refusal. `409` says "the state of the system means I did not do that", and the envelope's
-   * `details.proposalId` says what to look at instead.
-   *
-   * M3 note for whoever builds the HTTP surface: the whole proposal is on the thrown
-   * `ProposalRequiredError` as `.proposal`, and putting it in `details` is very likely right —
-   * an agent told only "conflict" will retry.
+   * `details.proposal` says what to wait on instead — the whole row, not just its id. The
+   * branch that puts it there is in `toHttpError` below, and the reason it is the whole row is
+   * that an agent told only "conflict" retries, an agent told "proposal 8f3…" has to make a
+   * second call to learn what it says, and an agent handed the proposal can report the sentence
+   * a human will be reading and then get on with something else.
    */
   proposal_required: 409,
   internal: 500,
@@ -67,6 +67,32 @@ function envelope(code: ApiErrorCode, message: string, details: Record<string, u
 }
 
 export function toHttpError(error: unknown): HttpErrorResponse {
+  /**
+   * The 409 that carries its own remedy.
+   *
+   * Before the general `LatticeError` branch, because `ProposalRequiredError` extends it and the
+   * generic mapping would send `details` as the base class built them: an operation name, a node
+   * id, a path, and a bare `proposalId`. What a client — and, more to the point, an agent —
+   * needs is the proposal itself: its status, who has to decide, and the one-line `summary` a
+   * human is about to read. Encoded through the same `encodeProposal` the proposal routes use,
+   * so the object in this envelope is byte-identical to the one `GET /proposals/:id` returns and
+   * a client can hand it to the same decoder.
+   *
+   * `proposal` is null in exactly one case: an operation function was called with a hand-built
+   * `OperationContext` rather than through `LatticeService`, which cannot open the second
+   * transaction the row needs. No HTTP route does that, but the field is nullable rather than
+   * absent so a client never has to distinguish "no key" from "no proposal".
+   */
+  if (error instanceof ProposalRequiredError) {
+    return {
+      status: STATUS_BY_CODE.proposal_required,
+      body: envelope('proposal_required', error.message, {
+        ...error.details,
+        proposal: error.proposal === null ? null : encodeProposal(error.proposal),
+      }),
+    };
+  }
+
   if (error instanceof LatticeError) {
     return {
       status: STATUS_BY_CODE[error.code],

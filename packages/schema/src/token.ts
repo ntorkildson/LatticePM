@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { nodeRefSchema, pathSchema, uuidSchema } from './primitives.js';
+import { nodeRefSchema, pathSchema, queryFlagSchema, uuidSchema } from './primitives.js';
 import { grantableActionSchema } from './auth.js';
 
 /**
@@ -102,3 +102,45 @@ export function parseTokenScope(value: unknown): TokenScope | null {
   if (record.paths === undefined || record.paths === null) return null;
   return tokenScopeSchema.parse(record);
 }
+
+/**
+ * A token as anything but its holder may see it: everything about the credential except the
+ * credential.
+ *
+ * There is no `tokenHash` and there is no plaintext. `POST /tokens` returns the secret once,
+ * alongside one of these; every read path in the API returns one of these alone, which is the
+ * same rule `Invite` follows — a shape with no secret field cannot grow a read path that leaks
+ * one. `prefix` is the first twelve characters, stored so a person with three tokens can tell
+ * which row is the one in their shell history.
+ *
+ * `scope` is the resolved attenuation or `null`, and `null` is the honest rendering of the `{}`
+ * every pre-M3 row carries: no attenuation, exactly as powerful as its principal.
+ */
+export const apiTokenSchema = z.object({
+  id: uuidSchema,
+  principalId: uuidSchema,
+  name: z.string().min(1),
+  /** The leading characters of the plaintext. Not a secret and not enough to be one. */
+  prefix: z.string().min(1),
+  scope: tokenScopeSchema.nullable(),
+  createdAt: z.date(),
+  /** Touched at most once a minute per token, so a busy agent is not a write per read. */
+  lastUsedAt: z.date().nullable(),
+  expiresAt: z.date().nullable(),
+  revokedAt: z.date().nullable(),
+});
+export type ApiToken = z.infer<typeof apiTokenSchema>;
+
+/**
+ * Listing.
+ *
+ * Defaults to your own live tokens, because "which credentials am I carrying" is the question
+ * anybody has. `principalId` names somebody else's, which is an `admin` action; `includeRevoked`
+ * is a `queryFlagSchema` and never `z.coerce.boolean()`, because `Boolean('false')` is `true` and
+ * that is how `includeRevoked=false` once meant its own opposite.
+ */
+export const listTokensQuerySchema = z.object({
+  principalId: uuidSchema.optional(),
+  includeRevoked: queryFlagSchema.default(false),
+});
+export type ListTokensQuery = z.infer<typeof listTokensQuerySchema>;

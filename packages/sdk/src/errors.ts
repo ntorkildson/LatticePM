@@ -1,4 +1,10 @@
-import { apiErrorSchema, type ApiErrorCode } from '@lattice/schema';
+import {
+  apiErrorSchema,
+  decodeProposal,
+  proposalWireSchema,
+  type ApiErrorCode,
+  type Proposal,
+} from '@lattice/schema';
 
 /**
  * What every failed call throws.
@@ -39,6 +45,36 @@ export class LatticeApiError extends Error {
   get retryable(): boolean {
     return this.code === 'transport' || this.status >= 500;
   }
+}
+
+/**
+ * The proposal behind a `proposal_required` refusal, or null for any other failure.
+ *
+ * An agent's destructive call does not fail — it becomes a proposal (§8.5). The server answers
+ * `409` with `code: 'proposal_required'` and the whole persisted proposal in `details.proposal`,
+ * precisely so that the caller learns WHAT TO WAIT ON rather than just "conflict". An agent that
+ * is told only "conflict" retries; one that is handed the proposal reports the sentence a human
+ * is about to read and moves on:
+ *
+ * ```ts
+ * try {
+ *   await client.nodes.archive('Game.Audio');
+ * } catch (error) {
+ *   const proposal = proposalFromError(error);
+ *   if (proposal === null) throw error;
+ *   log(`waiting on a human: ${proposal.summary} (${proposal.id})`);
+ * }
+ * ```
+ *
+ * Returns null rather than throwing for anything unrecognisable — a different code, a server
+ * that has not shipped this yet, a proposal shape a newer server sends that this build cannot
+ * parse — because a decoder on an ERROR path that can itself throw replaces one legible failure
+ * with two.
+ */
+export function proposalFromError(error: unknown): Proposal | null {
+  if (!(error instanceof LatticeApiError) || error.code !== 'proposal_required') return null;
+  const parsed = proposalWireSchema.safeParse(error.details['proposal']);
+  return parsed.success ? decodeProposal(parsed.data) : null;
 }
 
 export function errorFromResponse(

@@ -9,10 +9,11 @@ export {
   type PostedMessage,
   type EditedMessage,
   type DecidedMessage,
+  type DecidedProposal,
   type ReadReceipt,
 } from './client.js';
 
-export { LatticeApiError } from './errors.js';
+export { LatticeApiError, proposalFromError } from './errors.js';
 
 export { HttpClient, type HttpClientOptions, type RequestOptions, type FetchLike } from './http.js';
 
@@ -33,6 +34,7 @@ export {
  * it, not a copy.
  */
 export type {
+  ApiToken,
   AuthSession,
   AuthStatus,
   ChangePasswordInput,
@@ -68,6 +70,9 @@ export type {
   Health,
   Invite,
   InviteStatus,
+  IssueTokenRequest,
+  IssueTokenScopeInput,
+  ListTokensQuery,
   LoginInput,
   LogoutInput,
   Node,
@@ -78,6 +83,9 @@ export type {
   PathGrant,
   Principal,
   PrincipalRole,
+  Proposal,
+  ProposalOperation,
+  ProposalStatus,
   RegisterInput,
   SearchResponse,
   SearchResult,
@@ -87,6 +95,8 @@ export type {
   StateCategory,
   StateRollup,
   SubtreeNode,
+  TokenScope,
+  TokenScopePath,
   UpdateWorkflowInput,
   Workflow,
   WorkflowState,
@@ -111,6 +121,16 @@ export { MESSAGE_TEXT_FIELDS, MESSAGE_MAX_BLOCKS, PAGE_LIMIT_MAX } from '@lattic
  * rule before the server refuses it.
  */
 export { PRINCIPAL_ROLES, GRANTABLE_ACTIONS, PASSWORD_MIN_LENGTH } from '@lattice/schema';
+
+/**
+ * The proposal vocabulary a client renders directly.
+ *
+ * `PROPOSAL_STATUSES` for a filter, `PROPOSAL_OPERATIONS` for a client that wants to say which
+ * calls an agent will have deferred before it makes them. Both are open at the edges by design:
+ * `proposal.operation` is text on the wire so a plugin's operation renders rather than erroring,
+ * and a client meeting an unknown value should show it, not reject it.
+ */
+export { PROPOSAL_STATUSES, PROPOSAL_OPERATIONS } from '@lattice/schema';
 
 /**
  * Sibling ordering, for a client that drags rows around.

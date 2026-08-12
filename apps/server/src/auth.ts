@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { principal, type Database } from '@lattice/db';
-import { ensurePrincipal, verifySession, verifyToken } from '@lattice/core';
-import type { Principal, PrincipalKind, Session } from '@lattice/schema';
+import { ensurePrincipal, verifySession, verifyToken, type Caller } from '@lattice/core';
+import type { Principal, PrincipalKind, Session, TokenScope } from '@lattice/schema';
 import { UnauthenticatedError } from './errors.js';
 import type { ServerConfig } from './config.js';
 
@@ -44,15 +44,33 @@ export interface PresentedCredentials {
 }
 
 /**
- * Who is calling, and on what.
+ * Who is calling, on what credential, and how far that credential reaches.
+ *
+ * IT EXTENDS `Caller`, AND THAT IS THE WHOLE POINT (M3 #1). Every `LatticeService` method takes
+ * an `Actor`, which is `Principal | Caller`; a bare `Principal` still compiles and still means
+ * "no attenuation". So a transport that authenticates with tokens and keeps passing the bare
+ * principal SILENTLY DROPS THE TOKEN'S SCOPE, with no type error, no test failure, and no log
+ * line — the credential quietly reaches as far as its principal does, which is exactly what the
+ * scope existed to prevent.
+ *
+ * Making this shape a `Caller` means the value the door produces is *already* the value the
+ * service wants. `RouteContext` carries it as `caller` and deliberately does NOT carry a
+ * `principal` field, so a handler cannot pass the un-attenuated thing by reflex — it has to
+ * write `caller.principal` on purpose, and `apps/server/test/caller-audit.test.ts` fails the
+ * build if it does that at a service call site.
+ *
+ * `scope` is non-null only for a bearer `api_token` that carries one. A session cookie and the
+ * dev principal are unscoped by construction: a session is the person themselves, and there is
+ * no per-session attenuation to express.
  *
  * `session` is null for a bearer token and for dev mode, which is why `authSessionSchema` in
  * @lattice/schema makes it nullable: a client that assumed a session existed would break the two
  * surfaces that have worked since M1.
  */
-export interface AuthenticatedCaller {
-  principal: Principal;
-  session: Session | null;
+export interface AuthenticatedCaller extends Caller {
+  readonly principal: Principal;
+  readonly scope: TokenScope | null;
+  readonly session: Session | null;
 }
 
 export interface Authenticator {
@@ -74,7 +92,9 @@ export function createAuthenticator(db: Database, config: ServerConfig): Authent
           }
           throw new UnauthenticatedError('token is unknown, revoked, or expired');
         }
-        return { principal: verified.principal, session: null };
+        // The scope travels. Returning `{ principal }` here compiles, passes every M2 test, and
+        // is the bug this whole file's header is about.
+        return { principal: verified.principal, scope: verified.scope, session: null };
       }
 
       const sessionToken = credentials.sessionToken;
@@ -90,11 +110,18 @@ export function createAuthenticator(db: Database, config: ServerConfig): Authent
           // browser does not present the same dead secret on every request forever.
           throw new UnauthenticatedError('session is unknown, revoked, or expired');
         }
-        return { principal: verified.principal, session: verified.session };
+        // A session carries no scope. There is no per-session attenuation in this system and
+        // there should not be: a session IS the person, and narrowing one would be narrowing
+        // them rather than narrowing a credential they handed to something else.
+        return { principal: verified.principal, scope: null, session: verified.session };
       }
 
       if (config.authMode === 'dev') {
-        return { principal: await devPrincipal(db, config.devPrincipal), session: null };
+        return {
+          principal: await devPrincipal(db, config.devPrincipal),
+          scope: null,
+          session: null,
+        };
       }
 
       throw new UnauthenticatedError(

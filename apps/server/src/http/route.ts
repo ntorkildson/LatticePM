@@ -2,11 +2,11 @@ import type { CookieSerializeOptions } from '@fastify/cookie';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Principal, Session } from '@lattice/schema';
 import type { z, ZodTypeAny } from 'zod';
-import { ValidationError } from '@lattice/core';
+import { ValidationError, type Caller } from '@lattice/core';
 import { toHttpError, UnauthenticatedError } from '../errors.js';
 import { claim, complete, hashRequest, release } from '../idempotency.js';
 import type { AppDeps } from '../deps.js';
-import { extractBearer } from '../auth.js';
+import { extractBearer, type AuthenticatedCaller } from '../auth.js';
 import { SESSION_COOKIE, clearedCookieOptions, extractSessionCookie } from '../session-cookie.js';
 
 /**
@@ -90,7 +90,20 @@ export interface RouteContext<
   params: Infer<PS, Record<string, string>>;
   query: Infer<QS, Record<string, unknown>>;
   body: Infer<BS, undefined>;
-  principal: Principal;
+  /**
+   * Who is calling AND how far their credential reaches. Pass this to every service method.
+   *
+   * There is deliberately no `principal` field on this context. `LatticeService` takes an
+   * `Actor`, and a bare `Principal` is a legal `Actor` that means "no attenuation" — so a
+   * handler with both in scope can drop a token's path scope by typing the shorter word, with
+   * no type error anywhere. With only `caller` in scope the un-attenuated call has to be
+   * spelled `caller.principal`, which is visible in review and is exactly what
+   * `apps/server/test/caller-audit.test.ts` scans the source for.
+   *
+   * Reading `caller.principal` for IDENTITY is fine and expected — encoding it, comparing it to
+   * a row's owner, using its id. That is not a service call and drops nothing.
+   */
+  caller: Caller;
   /**
    * The session this call arrived on, or null.
    *
@@ -199,9 +212,9 @@ export class Router {
     // A bearer header or a session cookie. `?token=` is accepted on `/ws` because a browser
     // WebSocket cannot set headers; there is no such excuse for an HTTP request, and a credential
     // in a query string ends up in every access log between here and the client.
-    let caller: { principal: Principal; session: Session | null };
+    let caller: AuthenticatedCaller;
     if (spec.isPublic === true) {
-      caller = { principal: ANONYMOUS, session: null };
+      caller = { principal: ANONYMOUS, scope: null, session: null };
     } else {
       try {
         caller = await this.deps.authenticator.authenticate({
@@ -217,6 +230,8 @@ export class Router {
         throw error;
       }
     }
+    // Identity, for the two things below that are about WHO rather than about what they may do:
+    // the idempotency record's owner, and the log line on a failure.
     const principal = caller.principal;
 
     const params = (spec.params?.parse(request.params) ?? request.params) as Infer<
@@ -282,7 +297,8 @@ export class Router {
         params,
         query,
         body,
-        principal,
+        // `AuthenticatedCaller` IS a `Caller`, so this is the value the service wants, unchanged.
+        caller,
         session: caller.session,
         request,
         deps: this.deps,

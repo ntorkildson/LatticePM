@@ -4,11 +4,11 @@ import {
   encodeEvent,
   wsClientFrameSchema,
   type Event,
-  type Principal,
   type WsServerFrame,
   type WsSubscribeFrame,
 } from '@lattice/schema';
 import { extractBearer } from '../auth.js';
+import type { Caller } from '@lattice/core';
 import { extractSessionCookie } from '../session-cookie.js';
 import { formatZodError } from '../errors.js';
 import type { AppDeps } from '../deps.js';
@@ -129,7 +129,16 @@ class Connection {
 
   constructor(
     readonly socket: WebSocket,
-    readonly principal: Principal,
+    /**
+     * The credential, not just the identity.
+     *
+     * `?token=` is a real bearer `api_token` and may carry a path scope, so this socket has to
+     * hold the `Caller` for the same reason every HTTP handler does: passing `caller.principal`
+     * to a service method would silently un-attenuate the token for the whole life of the
+     * connection. Replay is a `read`, which no scope narrows, but nothing guarantees the frames
+     * this socket grows next will be.
+     */
+    readonly caller: Caller,
   ) {}
 
   send(frame: WsServerFrame): void {
@@ -197,8 +206,8 @@ export class WebSocketHub {
     this.#connections.clear();
   }
 
-  async attach(socket: WebSocket, principal: Principal): Promise<void> {
-    const connection = new Connection(socket, principal);
+  async attach(socket: WebSocket, caller: Caller): Promise<void> {
+    const connection = new Connection(socket, caller);
     this.#connections.add(connection);
 
     socket.on('close', () => this.#connections.delete(connection));
@@ -207,10 +216,10 @@ export class WebSocketHub {
       void this.#onMessage(connection, raw.toString());
     });
 
-    const seq = await this.#deps.service.maxEventSeq(principal);
+    const seq = await this.#deps.service.maxEventSeq(caller);
     connection.send({
       type: 'ready',
-      principalId: principal.id,
+      principalId: caller.principal.id,
       seq: seq === null ? null : seq.toString(),
     });
   }
@@ -261,7 +270,7 @@ export class WebSocketHub {
       // "now": the highest seq at subscribe time is exactly the version a snapshot taken at this
       // moment would carry. Reading it here rather than lazily is what keeps a write that lands
       // during the handshake from producing a delta whose `prevSeq` nothing matches.
-      deltaSeq: floorSeq ?? (await this.#maxSeq(connection.principal)) ?? 0n,
+      deltaSeq: floorSeq ?? (await this.#maxSeq(connection.caller)) ?? 0n,
       delivered: new Set(),
       replaying: frame.afterSeq !== undefined,
       buffer: [],
@@ -348,9 +357,9 @@ export class WebSocketHub {
   }
 
   /** Highest issued `seq`, or null on an empty log. Used to anchor a cursorless delta chain. */
-  async #maxSeq(principal: Principal): Promise<bigint | null> {
+  async #maxSeq(caller: Caller): Promise<bigint | null> {
     try {
-      return await this.#deps.service.maxEventSeq(principal);
+      return await this.#deps.service.maxEventSeq(caller);
     } catch {
       return null;
     }
@@ -366,10 +375,10 @@ export class WebSocketHub {
       scope.mode === 'node'
         ? { nodeId: scope.nodeId }
         : scope.mode === 'subtree'
-          ? await this.#subtreeFilter(connection.principal, scope.path)
+          ? await this.#subtreeFilter(connection.caller, scope.path)
           : {};
 
-    const events = await this.#deps.service.listEvents(connection.principal, {
+    const events = await this.#deps.service.listEvents(connection.caller, {
       afterSeq,
       limit: REPLAY_PAGE,
       ...filter,
@@ -401,11 +410,11 @@ export class WebSocketHub {
    * ahead of a create is a normal thing for an agent to do.
    */
   async #subtreeFilter(
-    principal: Principal,
+    caller: Caller,
     path: string,
   ): Promise<{ nodeId?: string; includeSubtree?: boolean }> {
     try {
-      const resolved = await this.#deps.service.getNode(principal, { path });
+      const resolved = await this.#deps.service.getNode(caller, { path });
       return { nodeId: resolved.node.id, includeSubtree: true };
     } catch {
       return { nodeId: '00000000-0000-0000-0000-000000000000', includeSubtree: true };
@@ -449,12 +458,14 @@ export class WebSocketHub {
 
     let events: Event[];
     try {
-      // Any connected principal can read the log, and hydration is a read of rows the
-      // subscribers have already been authorised for by their subscription. Using the first
-      // connection's principal keeps the authorize() seam on the path rather than bypassing it.
-      const principal = [...this.#connections][0]?.principal;
-      if (principal === undefined) return;
-      events = await this.#deps.service.getEventsBySeq(principal, seqs);
+      // Any connected caller can read the log, and hydration is a read of rows the subscribers
+      // have already been authorised for by their subscription. Using the first connection's
+      // CALLER — not its principal — keeps both the authorize() seam and any token scope on the
+      // path. A scope never narrows `read`, so this is the same set of rows either way; passing
+      // the caller is what keeps that a property of the policy rather than of this line.
+      const caller = [...this.#connections][0]?.caller;
+      if (caller === undefined) return;
+      events = await this.#deps.service.getEventsBySeq(caller, seqs);
     } catch {
       return;
     }
@@ -558,8 +569,11 @@ export function registerWebSocket(app: FastifyInstance, deps: AppDeps): WebSocke
     void deps.authenticator
       .authenticate({ bearer: credential, sessionToken: extractSessionCookie(request) })
       .then(
-        async ({ principal }) => {
-          await hub.attach(socket, principal);
+        async (authenticated) => {
+          // The whole `Caller`, scope included. `?token=` is the one place a scoped credential
+          // arrives in a query string, so it is also the one place where dropping the scope
+          // would be invisible.
+          await hub.attach(socket, authenticated);
         },
         (error: unknown) => {
           const message = error instanceof Error ? error.message : 'authentication failed';

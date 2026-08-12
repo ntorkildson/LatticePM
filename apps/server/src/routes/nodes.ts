@@ -80,8 +80,8 @@ export function registerNodeRoutes(router: Router): void {
       responses: [{ status: 200, schema: nodeListWireSchema, description: 'The roots.' }],
       errors: [401, 403],
     },
-    async ({ query, principal, deps }) => {
-      const nodes = await deps.service.listRoots(principal, {
+    async ({ query, caller, deps }) => {
+      const nodes = await deps.service.listRoots(caller, {
         includeArchived: query.includeArchived,
       });
       return { body: { nodes: nodes.map(encodeNode) } };
@@ -102,8 +102,8 @@ export function registerNodeRoutes(router: Router): void {
       errors: [400, 401, 403, 404, 409, 422],
       idempotent: true,
     },
-    async ({ body, principal, deps }) => {
-      const created = await deps.service.createNode(principal, body);
+    async ({ body, caller, deps }) => {
+      const created = await deps.service.createNode(caller, body);
       return {
         status: 201,
         body: {
@@ -136,8 +136,8 @@ export function registerNodeRoutes(router: Router): void {
       ],
       errors: [400, 401, 403, 404],
     },
-    async ({ params, principal, deps }) => {
-      const resolved = await deps.service.getNode(principal, nodeRefFromParam(params['*']));
+    async ({ params, caller, deps }) => {
+      const resolved = await deps.service.getNode(caller, nodeRefFromParam(params['*']));
       const body = {
         node: encodeNode(resolved.node),
         viaAlias: resolved.viaAlias,
@@ -167,8 +167,8 @@ export function registerNodeRoutes(router: Router): void {
       responses: [{ status: 200, schema: resolvedNodeWireSchema, description: 'The node.' }],
       errors: [400, 401, 403, 404],
     },
-    async ({ params, principal, deps }) => {
-      const resolved = await deps.service.getNode(principal, nodeRefFromParam(params.ref));
+    async ({ params, caller, deps }) => {
+      const resolved = await deps.service.getNode(caller, nodeRefFromParam(params.ref));
       return {
         body: {
           node: encodeNode(resolved.node),
@@ -196,8 +196,8 @@ export function registerNodeRoutes(router: Router): void {
       ],
       errors: [400, 401, 403, 404],
     },
-    async ({ params, query, principal, deps }) => {
-      const nodes = await deps.service.getSubtree(principal, nodeRefFromParam(params.ref), {
+    async ({ params, query, caller, deps }) => {
+      const nodes = await deps.service.getSubtree(caller, nodeRefFromParam(params.ref), {
         depth: query.depth,
         includeArchived: query.includeArchived,
       });
@@ -228,8 +228,8 @@ export function registerNodeRoutes(router: Router): void {
       responses: [{ status: 200, schema: nodeBriefWireSchema, description: 'The brief.' }],
       errors: [400, 401, 403, 404],
     },
-    async ({ params, query, principal, deps }) => {
-      const brief = await deps.service.getNodeBrief(principal, nodeRefFromParam(params.ref), {
+    async ({ params, query, caller, deps }) => {
+      const brief = await deps.service.getNodeBrief(caller, nodeRefFromParam(params.ref), {
         activityLimit: query.activityLimit,
         notableLimit: query.notableLimit,
         includeArchived: query.includeArchived,
@@ -255,8 +255,8 @@ export function registerNodeRoutes(router: Router): void {
       ],
       errors: [400, 401, 403, 404],
     },
-    async ({ params, query, principal, deps }) => {
-      const nodes = await deps.service.listChildren(principal, nodeRefFromParam(params.ref), {
+    async ({ params, query, caller, deps }) => {
+      const nodes = await deps.service.listChildren(caller, nodeRefFromParam(params.ref), {
         includeArchived: query.includeArchived,
       });
       return { body: { nodes: nodes.map(encodeNode) } };
@@ -280,8 +280,8 @@ export function registerNodeRoutes(router: Router): void {
       errors: [400, 401, 403, 404, 409, 422],
       idempotent: true,
     },
-    async ({ params, body, principal, deps }) => {
-      const patched = await deps.service.patchNode(principal, nodeRefFromParam(params.ref), body);
+    async ({ params, body, caller, deps }) => {
+      const patched = await deps.service.patchNode(caller, nodeRefFromParam(params.ref), body);
       return {
         body: {
           node: encodeNode(patched.node),
@@ -306,8 +306,8 @@ export function registerNodeRoutes(router: Router): void {
       errors: [400, 401, 403, 404, 409],
       idempotent: true,
     },
-    async ({ params, body, principal, deps }) => {
-      const moved = await deps.service.moveNode(principal, {
+    async ({ params, body, caller, deps }) => {
+      const moved = await deps.service.moveNode(caller, {
         node: nodeRefFromParam(params.ref),
         ...body,
       });
@@ -330,8 +330,8 @@ export function registerNodeRoutes(router: Router): void {
       errors: [400, 401, 403, 404, 409],
       idempotent: true,
     },
-    async ({ params, body, principal, deps }) => {
-      const moved = await deps.service.renameNode(principal, {
+    async ({ params, body, caller, deps }) => {
+      const moved = await deps.service.renameNode(caller, {
         node: nodeRefFromParam(params.ref),
         ...body,
       });
@@ -356,8 +356,8 @@ export function registerNodeRoutes(router: Router): void {
       errors: [400, 401, 403, 404],
       idempotent: true,
     },
-    async ({ params, body, principal, deps }) => {
-      const archived = await deps.service.archiveNode(principal, {
+    async ({ params, body, caller, deps }) => {
+      const archived = await deps.service.archiveNode(caller, {
         node: nodeRefFromParam(params.ref),
         includeDescendants: body.includeDescendants,
       });
@@ -388,8 +388,8 @@ export function registerNodeRoutes(router: Router): void {
       errors: [400, 401, 403, 404, 409],
       idempotent: true,
     },
-    async ({ params, principal, deps }) => {
-      const restored = await deps.service.unarchiveNode(principal, {
+    async ({ params, caller, deps }) => {
+      const restored = await deps.service.unarchiveNode(caller, {
         node: nodeRefFromParam(params.ref),
       });
       return {
@@ -419,8 +419,8 @@ export function registerNodeRoutes(router: Router): void {
       responses: [{ status: 200, schema: facetListWireSchema, description: 'Authored facets.' }],
       errors: [400, 401, 403, 404],
     },
-    async ({ params, principal, deps }) => {
-      const facets = await deps.service.listFacets(principal, nodeRefFromParam(params.ref));
+    async ({ params, caller, deps }) => {
+      const facets = await deps.service.listFacets(caller, nodeRefFromParam(params.ref));
       return { body: { facets: facets.map(encodeNodeFacet) } };
     },
   );
@@ -440,8 +440,8 @@ export function registerNodeRoutes(router: Router): void {
       errors: [400, 401, 403, 404],
       idempotent: true,
     },
-    async ({ params, body, principal, deps }) => {
-      const change = await deps.service.setFacet(principal, {
+    async ({ params, body, caller, deps }) => {
+      const change = await deps.service.setFacet(caller, {
         node: nodeRefFromParam(params.ref),
         ...body,
       });
@@ -469,8 +469,8 @@ export function registerNodeRoutes(router: Router): void {
       errors: [400, 401, 403, 404],
       idempotent: true,
     },
-    async ({ params, body, principal, deps }) => {
-      const removed = await deps.service.removeFacet(principal, {
+    async ({ params, body, caller, deps }) => {
+      const removed = await deps.service.removeFacet(caller, {
         node: nodeRefFromParam(params.ref),
         ...body,
       });
@@ -490,8 +490,8 @@ export function registerNodeRoutes(router: Router): void {
       responses: [{ status: 200, schema: edgeListWireSchema, description: 'Matching edges.' }],
       errors: [400, 401, 403, 404],
     },
-    async ({ params, query, principal, deps }) => {
-      const edges = await deps.service.listEdges(principal, nodeRefFromParam(params.ref), {
+    async ({ params, query, caller, deps }) => {
+      const edges = await deps.service.listEdges(caller, nodeRefFromParam(params.ref), {
         ...(query.kind === undefined ? {} : { kind: query.kind }),
         direction: query.direction,
       });

@@ -12,8 +12,10 @@ import {
   decodeNode,
   decodeNodeBrief,
   decodeNodeFacet,
+  decodeApiToken,
   decodePathGrant,
   decodePrincipal,
+  decodeProposal,
   decodeSession,
   channelSettingsChangeWireSchema,
   channelSettingsWireSchema,
@@ -48,8 +50,14 @@ import {
   type PostMessageInput,
   type SetChannelDigestInput,
   type MessageWire,
+  apiTokenListWireSchema,
+  decidedProposalWireSchema,
   edgeListWireSchema,
   inviteListWireSchema,
+  issuedTokenWireSchema,
+  proposalListWireSchema,
+  proposalWireSchema,
+  revokedTokenWireSchema,
   pathGrantListWireSchema,
   pathGrantWireSchema,
   registeredPrincipalWireSchema,
@@ -89,8 +97,14 @@ import {
   type InviteStatus,
   type LoginInput,
   type LogoutInput,
+  type ApiToken,
+  type DecidedProposalWire,
+  type IssueTokenRequest,
+  type ListTokensQuery,
   type PathGrant,
   type PrincipalRole,
+  type Proposal,
+  type ProposalStatus,
   type RegisterInput,
   type Session,
   type SetPrincipalDisabledInput,
@@ -148,6 +162,19 @@ function toNodeRef(ref: NodeRefLike): NodeRef {
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * A `NodeRefLike` as a QUERY-STRING value.
+ *
+ * The third of the three places a ref appears, and the plainest: `URLSearchParams` does the
+ * escaping, and the server discriminates the raw string with the same `nodeRefFromParam` it uses
+ * on a path segment. So `?node=Game.Audio` and `?node=9f3c…` are interchangeable, exactly as
+ * `/nodes/:ref` is.
+ */
+function refQuery(ref: NodeRefLike): string {
+  if (typeof ref === 'string') return ref;
+  return 'id' in ref ? ref.id : ref.path;
+}
+
 export interface SubtreeEntry {
   node: Node;
   depth: number;
@@ -195,6 +222,18 @@ export interface DecidedMessage {
   /** The decision this one replaced, already carrying its `supersededBy`. */
   superseded: Message | null;
   eventSeq: bigint;
+}
+
+/**
+ * A decided proposal and the events the decision emitted.
+ *
+ * `eventSeqs` is plural because approving is at least two — `proposal.approved`, then whatever
+ * the underlying operation wrote, then `proposal.applied` — and a client resuming from the feed
+ * wants the highest, not the first.
+ */
+export interface DecidedProposal {
+  proposal: Proposal;
+  eventSeqs: bigint[];
 }
 
 export interface ReadReceipt {
@@ -654,6 +693,173 @@ export class LatticeClient {
         ...(options === undefined ? {} : { options }),
       });
       return { eventSeq: BigInt(response.data.eventSeq) };
+    },
+  };
+
+  // -------------------------------------------------------------------------
+  // API tokens
+  // -------------------------------------------------------------------------
+
+  /**
+   * Bearer credentials, and the path scope that narrows one.
+   *
+   * A scope ATTENUATES: the decision is the principal's policy AND the token's scope, so a
+   * scoped token held by an admin is a restricted token and there is no combination of scope
+   * values that grants something its principal could not already do. That is what makes it safe
+   * to hand one to an agent. `read` is not scopable — reading is open to every authenticated
+   * principal in this system by design.
+   *
+   * A path-scoped credential may not call `create()`: the minted token would not inherit the
+   * scope, so minting would be a way to shed it. Use a session or an unscoped token to mint.
+   */
+  readonly tokens = {
+    /**
+     * Mint one. The returned `token` is the only copy — nothing recovers it afterwards.
+     *
+     * Deliberately NOT idempotent, and `RequestOptions.idempotencyKey` is therefore ignored by
+     * the server: replaying a stored response would mean the plaintext sitting in
+     * `idempotency_key.response_body` for a day. A retried mint costs an unused token that
+     * `list()` shows and `revoke()` kills.
+     */
+    create: async (
+      input: IssueTokenRequest,
+      options?: RequestOptions,
+    ): Promise<{ apiToken: ApiToken; token: string }> => {
+      const response = await this.http.request('POST', '/tokens', issuedTokenWireSchema, {
+        body: input,
+        ...(options === undefined ? {} : { options }),
+      });
+      return { apiToken: decodeApiToken(response.data.apiToken), token: response.data.token };
+    },
+
+    /** Yours by default; somebody else's is an `admin` action. Never carries a secret. */
+    list: async (options: Partial<ListTokensQuery> = {}): Promise<ApiToken[]> => {
+      const response = await this.http.request('GET', '/tokens', apiTokenListWireSchema, {
+        query: { principalId: options.principalId, includeRevoked: options.includeRevoked },
+      });
+      return response.data.tokens.map(decodeApiToken);
+    },
+
+    /** `false` when it was already revoked. Effective on the next request that presents it. */
+    revoke: async (id: string, options?: RequestOptions): Promise<boolean> => {
+      const response = await this.http.request(
+        'DELETE',
+        `/tokens/${encodeURIComponent(id)}`,
+        revokedTokenWireSchema,
+        { ...(options === undefined ? {} : { options }) },
+      );
+      return response.data.revoked;
+    },
+  };
+
+  // -------------------------------------------------------------------------
+  // Proposals
+  // -------------------------------------------------------------------------
+
+  /**
+   * The human-confirmation gate (§8.5).
+   *
+   * There is no `create`, and there could not be. A proposal is what an AGENT's destructive call
+   * becomes: the call answers `409` with code `proposal_required`, and the persisted proposal is
+   * in the error's `details.proposal` — use `proposalFromError()` to decode it. So an agent's
+   * loop is:
+   *
+   * ```ts
+   * try {
+   *   await client.nodes.archive('Game.Audio');
+   * } catch (error) {
+   *   const proposal = proposalFromError(error);
+   *   if (proposal !== null) report(`waiting on a human: ${proposal.summary}`);
+   *   else throw error;
+   * }
+   * ```
+   *
+   * `approve` and `reject` are refused for any principal whose `kind` is not `human`, including
+   * the agent that proposed. `withdraw` is the one decision path an agent may walk, because it
+   * removes rather than applies.
+   */
+  readonly proposals = {
+    /**
+     * What is waiting on you. Defaults to `pending`, and to the whole subtree under `node`.
+     *
+     * Proposals are scoped by the node the operation TARGETS, so listing under `Game.Audio`
+     * answers "what has been asked of this branch".
+     */
+    list: async (
+      options: {
+        node?: NodeRefLike;
+        includeSubtree?: boolean;
+        status?: ProposalStatus | 'all';
+        proposedBy?: string;
+        limit?: number;
+      } = {},
+    ): Promise<Proposal[]> => {
+      const response = await this.http.request('GET', '/proposals', proposalListWireSchema, {
+        query: {
+          node: options.node === undefined ? undefined : refQuery(options.node),
+          includeSubtree: options.includeSubtree,
+          status: options.status,
+          proposedBy: options.proposedBy,
+          limit: options.limit,
+        },
+      });
+      return response.data.proposals.map(decodeProposal);
+    },
+
+    get: async (id: string): Promise<Proposal> => {
+      const response = await this.http.request(
+        'GET',
+        `/proposals/${encodeURIComponent(id)}`,
+        proposalWireSchema,
+      );
+      return decodeProposal(response.data);
+    },
+
+    /**
+     * Approve, and apply, in one transaction.
+     *
+     * Authorized as the UNDERLYING action against you, not as a generic "may you approve":
+     * somebody who could not archive `Game.Audio` themselves cannot approve an agent's request
+     * to. A proposal whose target has moved or been archived since it was written answers `409`.
+     */
+    approve: async (
+      id: string,
+      input: { note?: string } = {},
+      options?: RequestOptions,
+    ): Promise<DecidedProposal> => {
+      const response = await this.http.request(
+        'POST',
+        `/proposals/${encodeURIComponent(id)}/approve`,
+        decidedProposalWireSchema,
+        { body: input, ...(options === undefined ? {} : { options }) },
+      );
+      return decodeDecidedProposal(response.data);
+    },
+
+    /** Same rules, nothing applied. The note is recorded on the proposal and on the event. */
+    reject: async (
+      id: string,
+      input: { note?: string } = {},
+      options?: RequestOptions,
+    ): Promise<DecidedProposal> => {
+      const response = await this.http.request(
+        'POST',
+        `/proposals/${encodeURIComponent(id)}/reject`,
+        decidedProposalWireSchema,
+        { body: input, ...(options === undefined ? {} : { options }) },
+      );
+      return decodeDecidedProposal(response.data);
+    },
+
+    /** Take back your own pending proposal. Only the proposer, and only while pending. */
+    withdraw: async (id: string, options?: RequestOptions): Promise<DecidedProposal> => {
+      const response = await this.http.request(
+        'POST',
+        `/proposals/${encodeURIComponent(id)}/withdraw`,
+        decidedProposalWireSchema,
+        { body: {}, ...(options === undefined ? {} : { options }) },
+      );
+      return decodeDecidedProposal(response.data);
     },
   };
 
@@ -1281,6 +1487,14 @@ function decodeDecided(wire: {
     message: decodeMessage(wire.message),
     superseded: wire.superseded === null ? null : decodeMessage(wire.superseded),
     eventSeq: BigInt(wire.eventSeq),
+  };
+}
+
+/** All three decision endpoints answer with the same shape. */
+function decodeDecidedProposal(wire: DecidedProposalWire): DecidedProposal {
+  return {
+    proposal: decodeProposal(wire.proposal),
+    eventSeqs: wire.eventSeqs.map((seq) => BigInt(seq)),
   };
 }
 

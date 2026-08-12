@@ -43,8 +43,8 @@ export function registerEventRoutes(router: Router): void {
       responses: [{ status: 200, schema: eventPageWireSchema, description: 'A page of events.' }],
       errors: [400, 401, 403],
     },
-    async ({ query, principal, deps }) => {
-      const events = await deps.service.listEvents(principal, {
+    async ({ query, caller, deps }) => {
+      const events = await deps.service.listEvents(caller, {
         ...(query.afterSeq === undefined ? {} : { afterSeq: query.afterSeq }),
         ...(query.nodeId === undefined ? {} : { nodeId: query.nodeId }),
         includeSubtree: query.includeSubtree,

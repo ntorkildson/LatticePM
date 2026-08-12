@@ -55,6 +55,14 @@ export const EVENT_KINDS = [
   'proposal.withdrawn',
   'proposal.applied',
   'proposal.failed',
+  // --- M3: API tokens (§7.5) ----------------------------------------------
+  // `node_id: null`, like the other credential events. A token is a fact about a principal, and
+  // its SCOPE — which does name subtrees — is an attenuation rather than a grant, so filing one
+  // of these under a named subtree would read as "somebody was given access here" when the
+  // opposite is true. The payload carries the scope's paths so an audit can see what was minted
+  // without reading `api_token`, and never the plaintext or its hash.
+  'token.issued',
+  'token.revoked',
 ] as const;
 export const eventKindSchema = z.enum(EVENT_KINDS);
 export type EventKind = z.infer<typeof eventKindSchema>;

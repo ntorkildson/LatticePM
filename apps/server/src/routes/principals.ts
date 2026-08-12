@@ -27,7 +27,7 @@ export function registerPrincipalRoutes(router: Router): void {
       ],
       errors: [401],
     },
-    async ({ principal }) => ({ body: encodePrincipal(principal) }),
+    async ({ caller }) => ({ body: encodePrincipal(caller.principal) }),
   );
 
   router.add(
@@ -44,8 +44,8 @@ export function registerPrincipalRoutes(router: Router): void {
       ],
       errors: [401, 403],
     },
-    async ({ principal, deps }) => {
-      const principals = await deps.service.listPrincipals(principal);
+    async ({ caller, deps }) => {
+      const principals = await deps.service.listPrincipals(caller);
       return { body: { principals: principals.map(encodePrincipal) } };
     },
   );

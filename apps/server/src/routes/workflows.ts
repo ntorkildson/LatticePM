@@ -39,8 +39,8 @@ export function registerWorkflowRoutes(router: Router): void {
       responses: [{ status: 200, schema: workflowListWireSchema, description: 'All workflows.' }],
       errors: [401, 403],
     },
-    async ({ principal, deps }) => {
-      const workflows = await deps.service.listWorkflows(principal);
+    async ({ caller, deps }) => {
+      const workflows = await deps.service.listWorkflows(caller);
       return { body: { workflows } };
     },
   );
@@ -59,8 +59,8 @@ export function registerWorkflowRoutes(router: Router): void {
       errors: [400, 401, 403, 409],
       idempotent: true,
     },
-    async ({ body, principal, deps }) => {
-      const workflow = await deps.service.createWorkflow(principal, body);
+    async ({ body, caller, deps }) => {
+      const workflow = await deps.service.createWorkflow(caller, body);
       return { status: 201, body: workflow };
     },
   );
@@ -77,10 +77,10 @@ export function registerWorkflowRoutes(router: Router): void {
       responses: [{ status: 200, schema: workflowSchema, description: 'The workflow.' }],
       errors: [400, 401, 403, 404],
     },
-    async ({ params, principal, deps }) => {
+    async ({ params, caller, deps }) => {
       const workflow = uuidSchema.safeParse(params.id).success
-        ? await deps.service.getWorkflow(principal, params.id)
-        : await deps.service.getWorkflowByKey(principal, params.id);
+        ? await deps.service.getWorkflow(caller, params.id)
+        : await deps.service.getWorkflowByKey(caller, params.id);
       return { body: workflow };
     },
   );
@@ -100,8 +100,8 @@ export function registerWorkflowRoutes(router: Router): void {
       errors: [400, 401, 403, 404, 409],
       idempotent: true,
     },
-    async ({ params, body, principal, deps }) => {
-      const workflow = await deps.service.updateWorkflow(principal, params.id, body);
+    async ({ params, body, caller, deps }) => {
+      const workflow = await deps.service.updateWorkflow(caller, params.id, body);
       return { body: workflow };
     },
   );
@@ -122,8 +122,8 @@ export function registerWorkflowRoutes(router: Router): void {
       responses: [{ status: 200, schema: nodeKindListWireSchema, description: 'All node kinds.' }],
       errors: [401, 403],
     },
-    async ({ principal, deps }) => {
-      const nodeKinds = await deps.service.listNodeKinds(principal);
+    async ({ caller, deps }) => {
+      const nodeKinds = await deps.service.listNodeKinds(caller);
       return { body: { nodeKinds } };
     },
   );
@@ -140,8 +140,8 @@ export function registerWorkflowRoutes(router: Router): void {
       errors: [400, 401, 403, 404, 409],
       idempotent: true,
     },
-    async ({ body, principal, deps }) => {
-      const nodeKind = await deps.service.createNodeKind(principal, body);
+    async ({ body, caller, deps }) => {
+      const nodeKind = await deps.service.createNodeKind(caller, body);
       return { status: 201, body: nodeKind };
     },
   );
@@ -164,8 +164,8 @@ export function registerWorkflowRoutes(router: Router): void {
       ],
       errors: [401, 403],
     },
-    async ({ principal, deps }) => {
-      const facets = await deps.service.listFacetVocabulary(principal);
+    async ({ caller, deps }) => {
+      const facets = await deps.service.listFacetVocabulary(caller);
       return { body: { facets } };
     },
   );
@@ -185,8 +185,8 @@ export function registerWorkflowRoutes(router: Router): void {
       errors: [400, 401, 403, 409],
       idempotent: true,
     },
-    async ({ body, principal, deps }) => {
-      const entry = await deps.service.createFacetKey(principal, body);
+    async ({ body, caller, deps }) => {
+      const entry = await deps.service.createFacetKey(caller, body);
       return { status: 201, body: entry };
     },
   );
@@ -207,8 +207,8 @@ export function registerWorkflowRoutes(router: Router): void {
       errors: [400, 401, 403, 404],
       idempotent: true,
     },
-    async ({ params, body, principal, deps }) => {
-      const entry = await deps.service.addFacetValues(principal, params.key, body);
+    async ({ params, body, caller, deps }) => {
+      const entry = await deps.service.addFacetValues(caller, params.key, body);
       return { body: entry };
     },
   );
