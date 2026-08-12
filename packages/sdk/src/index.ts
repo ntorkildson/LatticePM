@@ -6,6 +6,10 @@ export {
   type SubtreeEntry,
   type EventPage,
   type MoveResult,
+  type PostedMessage,
+  type EditedMessage,
+  type DecidedMessage,
+  type ReadReceipt,
 } from './client.js';
 
 export { LatticeApiError } from './errors.js';
@@ -39,6 +43,22 @@ export type {
   CreatePathGrantInput,
   CreateWorkflowInput,
   CreatedInvite,
+  ChannelSettings,
+  ChannelUnread,
+  DecisionPage,
+  DigestEntry,
+  DigestPage,
+  InboundReference,
+  InboundReferencePage,
+  MarkChannelReadInput,
+  Message,
+  MessageBlock,
+  MessageBody,
+  MessagePage,
+  MessageReference,
+  OutboundReference,
+  PostMessageInput,
+  SetChannelDigestInput,
   Edge,
   EdgeKind,
   Event,
@@ -73,6 +93,15 @@ export type {
 } from '@lattice/schema';
 
 export { STATE_CATEGORIES, LIVE_CATEGORIES, CLOSED_CATEGORIES } from '@lattice/schema';
+
+/**
+ * The chat vocabulary a composer needs before it can build a body.
+ *
+ * `MESSAGE_TEXT_FIELDS` is the registry `jsonb_block_text()` collects: a block that carries its
+ * text under a key not on that list produces a message nobody can find, and the failure is
+ * silent. `MESSAGE_MAX_BLOCKS` is the ceiling on one write.
+ */
+export { MESSAGE_TEXT_FIELDS, MESSAGE_MAX_BLOCKS, PAGE_LIMIT_MAX } from '@lattice/schema';
 
 /**
  * The auth vocabulary a client renders directly.

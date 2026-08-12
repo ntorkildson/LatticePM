@@ -104,8 +104,42 @@ export {
 export { patchNode, type PatchedNode } from './patch.js';
 
 export {
+  decideMessage,
+  deleteMessage,
+  editMessage,
+  extractReferences,
+  getMessage,
+  listChannelMessages,
+  listDecisions,
+  listInboundReferences,
+  listOutboundReferences,
+  messageExcerpt,
+  messageText,
+  postMessage,
+  rowToMessage,
+  undecideMessage,
+  type DecidedMessage,
+  type EditedMessage,
+  type ExtractedReferences,
+  type PostedMessage,
+  type ResolvedReference,
+} from './messages.js';
+
+export {
+  getChannelDigest,
+  getChannelSettings,
+  listUnread,
+  markChannelRead,
+  setChannelDigest,
+  type ReadReceipt,
+} from './channels.js';
+
+export { pageFetchLimit, pagePosition, toPage, type Page } from './pagination.js';
+
+export {
   getNodeBrief,
   type BriefChild,
+  type BriefDecision,
   type BriefEdgeRef,
   type BriefEvent,
   type BriefNodeRef,

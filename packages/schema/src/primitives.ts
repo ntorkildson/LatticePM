@@ -86,6 +86,22 @@ export const nodeRefSchema = z.union([
 ]);
 export type NodeRef = z.infer<typeof nodeRefSchema>;
 
+/**
+ * A boolean that arrives as query-string text.
+ *
+ * NOT `z.coerce.boolean()`, and the difference is a live bug rather than a nicety:
+ * `z.coerce.boolean()` is `Boolean(value)`, and `Boolean('false')` is `true`. Every
+ * `?includeDeleted=false` a client sends in good faith would turn the flag ON — the exact
+ * opposite of what was asked for, silently, with a 200.
+ *
+ * So the accepted forms are enumerated. A real boolean passes through, because the same schema
+ * parses a plain JS object when a service method is called directly; anything else is a 400,
+ * which is a better answer to `?includeDeleted=yes` than guessing what half the callers meant.
+ */
+export const queryFlagSchema = z
+  .union([z.boolean(), z.enum(['true', 'false', '1', '0'])])
+  .transform((value) => (typeof value === 'boolean' ? value : value === 'true' || value === '1'));
+
 export const principalKindSchema = z.enum(['human', 'agent', 'service']);
 export type PrincipalKind = z.infer<typeof principalKindSchema>;
 

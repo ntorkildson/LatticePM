@@ -19,6 +19,7 @@
     "@lattice/db": "workspace:*",
     "@lattice/schema": "workspace:*",
     "@lattice/search": "workspace:*",
+    "@lattice/vcs": "workspace:*",
     "drizzle-orm": "^0.44.6",
     "zod": "^3.25.76"
   },

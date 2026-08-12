@@ -225,9 +225,14 @@ const CATEGORY_ORDER: readonly StateCategory[] = ['blocked', 'active', 'open', '
  * beats matching a sketch: an agent that reads a node from `/nodes/:ref` and a brief from here
  * should not have to translate between two spellings of the same field.
  *
- * `pinnedDecisions` and any message digest are ABSENT, not empty. Chat is not in M1 (D3), and
- * `"pinnedDecisions": []` would tell an agent that nobody has decided anything — a claim about
- * the studio rather than about the milestone.
+ * `decisions` are the node's pinned Decisions, most recently settled first, and the key is
+ * OMITTED when there are none — the same rule every other optional section here follows, and the
+ * reason M1's version of this comment said they were absent rather than empty: `"decisions": []`
+ * would have told an agent that nobody had decided anything. Chat exists now, so when the key is
+ * there it means what it says.
+ *
+ * A message DIGEST is still not here. Descendant activity is opt-in per node and unbounded, and
+ * folding it into the one call an agent makes to orient is how a brief stops being cheap.
  */
 export function encodeBrief(brief: NodeBrief): Record<string, unknown> {
   const node = brief.node;
@@ -288,6 +293,17 @@ export function encodeBrief(brief: NodeBrief): Record<string, unknown> {
     ...(brief.resolvedBlockers > 0 ? { resolvedBlockers: brief.resolvedBlockers } : {}),
     ...(brief.blocking.length > 0 ? { blocking: brief.blocking.map(edge) } : {}),
     ...(Object.keys(brief.relatedCounts).length > 0 ? { relatedEdges: brief.relatedCounts } : {}),
+    ...(brief.decisions.length > 0
+      ? {
+          decisions: brief.decisions.map((decision) => ({
+            at: iso(decision.decidedAt),
+            ...(decision.decidedBy === null ? {} : { by: decision.decidedBy }),
+            ...(decision.note === null ? {} : { note: decision.note }),
+            said: decision.excerpt,
+            messageId: decision.messageId,
+          })),
+        }
+      : {}),
     activity: {
       events7d: brief.activity.events7d,
       ...(brief.activity.lastEventAt === null ? {} : { lastAt: iso(brief.activity.lastEventAt) }),

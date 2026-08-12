@@ -32,6 +32,26 @@ import {
   revokePathGrantInputSchema,
   setPrincipalDisabledInputSchema,
   setPrincipalRoleInputSchema,
+  channelDigestQuerySchema,
+  decideMessageInputSchema,
+  deleteMessageInputSchema,
+  editMessageInputSchema,
+  listChannelMessagesQuerySchema,
+  listDecisionsQuerySchema,
+  listInboundReferencesQuerySchema,
+  listUnreadQuerySchema,
+  markChannelReadInputSchema,
+  postMessageInputSchema,
+  setChannelDigestInputSchema,
+  undecideMessageInputSchema,
+  type ChannelSettings,
+  type ChannelUnread,
+  type DecisionPage,
+  type DigestPage,
+  type InboundReferencePage,
+  type Message,
+  type MessagePage,
+  type OutboundReference,
   type CreatedInvite,
   type Event,
   type Invite,
@@ -71,6 +91,29 @@ import {
   type GrantChange,
 } from './grants.js';
 import { createInvite, listInvites, revokeInvite } from './invites.js';
+import {
+  getChannelDigest,
+  getChannelSettings,
+  listUnread,
+  markChannelRead,
+  setChannelDigest,
+  type ReadReceipt,
+} from './channels.js';
+import {
+  decideMessage,
+  deleteMessage,
+  editMessage,
+  getMessage,
+  listChannelMessages,
+  listDecisions,
+  listInboundReferences,
+  listOutboundReferences,
+  postMessage,
+  undecideMessage,
+  type DecidedMessage,
+  type EditedMessage,
+  type PostedMessage,
+} from './messages.js';
 import { getNodeBrief, type NodeBrief, type NodeBriefOptions } from './brief.js';
 import { authorize, type OperationContext } from './context.js';
 import { readNodeCorpus, type NodeCorpus } from './corpus.js';
@@ -537,6 +580,113 @@ export class LatticeService {
     const parsed = setPrincipalDisabledInputSchema.parse(input);
     return this.transaction(principal, (ctx) => setPrincipalDisabled(ctx, parsed));
   }
+
+  // -------------------------------------------------------------------------
+  // Chat
+  // -------------------------------------------------------------------------
+  //
+  // Every write here is one transaction: the message, its `message_reference` rows, and every
+  // event they emit commit together or not at all. That matters more for chat than it does
+  // elsewhere, because a reference row that outlived its message would put a mention on a node
+  // page pointing at nothing, and a `reference.created` without its row would light up a
+  // notification for a mention that does not exist.
+
+  async postMessage(principal: Principal, input: unknown): Promise<PostedMessage> {
+    const parsed = postMessageInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => postMessage(ctx, parsed));
+  }
+
+  async editMessage(principal: Principal, input: unknown): Promise<EditedMessage> {
+    const parsed = editMessageInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => editMessage(ctx, parsed));
+  }
+
+  async deleteMessage(
+    principal: Principal,
+    input: unknown,
+  ): Promise<{ message: Message; eventSeq: bigint }> {
+    const parsed = deleteMessageInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => deleteMessage(ctx, parsed));
+  }
+
+  /** Promote a message to a pinned Decision. `write` on the channel's node — see `messages.ts`. */
+  async decideMessage(principal: Principal, input: unknown): Promise<DecidedMessage> {
+    const parsed = decideMessageInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => decideMessage(ctx, parsed));
+  }
+
+  async undecideMessage(principal: Principal, input: unknown): Promise<DecidedMessage> {
+    const parsed = undecideMessageInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => undecideMessage(ctx, parsed));
+  }
+
+  async getMessage(principal: Principal, id: string): Promise<Message> {
+    return getMessage(await this.context(principal), uuidSchema.parse(id));
+  }
+
+  async listChannelMessages(
+    principal: Principal,
+    ref: NodeRef,
+    query?: unknown,
+  ): Promise<MessagePage> {
+    const parsed = listChannelMessagesQuerySchema.parse(query ?? {});
+    return listChannelMessages(await this.context(principal), nodeRefSchema.parse(ref), parsed);
+  }
+
+  async listDecisions(principal: Principal, ref: NodeRef, query?: unknown): Promise<DecisionPage> {
+    const parsed = listDecisionsQuerySchema.parse(query ?? {});
+    return listDecisions(await this.context(principal), nodeRefSchema.parse(ref), parsed);
+  }
+
+  /** Mentions pointing AT a node, from any channel in the tree. */
+  async listInboundReferences(
+    principal: Principal,
+    ref: NodeRef,
+    query?: unknown,
+  ): Promise<InboundReferencePage> {
+    const parsed = listInboundReferencesQuerySchema.parse(query ?? {});
+    return listInboundReferences(await this.context(principal), nodeRefSchema.parse(ref), parsed);
+  }
+
+  /** Mentions made BY one message. */
+  async listOutboundReferences(
+    principal: Principal,
+    messageId: string,
+  ): Promise<OutboundReference[]> {
+    return listOutboundReferences(await this.context(principal), uuidSchema.parse(messageId));
+  }
+
+  async getChannelSettings(principal: Principal, ref: NodeRef): Promise<ChannelSettings> {
+    return getChannelSettings(await this.context(principal), nodeRefSchema.parse(ref));
+  }
+
+  async setChannelDigest(
+    principal: Principal,
+    input: unknown,
+  ): Promise<{ settings: ChannelSettings; eventSeq: bigint }> {
+    const parsed = setChannelDigestInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => setChannelDigest(ctx, parsed));
+  }
+
+  /** A read-side rollup over a node's descendant channels. Never a merge of message rows. */
+  async getChannelDigest(principal: Principal, ref: NodeRef, query?: unknown): Promise<DigestPage> {
+    const parsed = channelDigestQuerySchema.parse(query ?? {});
+    return getChannelDigest(await this.context(principal), nodeRefSchema.parse(ref), parsed);
+  }
+
+  async markChannelRead(principal: Principal, input: unknown): Promise<ReadReceipt> {
+    const parsed = markChannelReadInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => markChannelRead(ctx, parsed));
+  }
+
+  async listUnread(principal: Principal, query?: unknown): Promise<ChannelUnread[]> {
+    const parsed = listUnreadQuerySchema.parse(query ?? {});
+    return listUnread(await this.context(principal), parsed);
+  }
+
+  // -------------------------------------------------------------------------
+  // Grants
+  // -------------------------------------------------------------------------
 
   async createPathGrant(principal: Principal, input: unknown): Promise<GrantChange> {
     const parsed = createPathGrantInputSchema.parse(input);

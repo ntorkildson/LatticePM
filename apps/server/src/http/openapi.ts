@@ -192,6 +192,11 @@ export function buildOpenApiDocument(
       { name: 'edges', description: 'The dependency overlay graph.' },
       { name: 'workflows', description: 'User-defined state machines (D2).' },
       { name: 'registry', description: 'Node kinds.' },
+      {
+        name: 'chat',
+        description:
+          'A node’s channel: messages, threads, `#path` references, pinned Decisions, the descendant digest, and read state.',
+      },
       { name: 'events', description: 'The cursored change feed.' },
       { name: 'search', description: 'Query language of §6.4.' },
       { name: 'system', description: 'Health, readiness, and this document.' },

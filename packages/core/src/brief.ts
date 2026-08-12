@@ -15,17 +15,24 @@ import { resolveNodeRef } from './nodes.js';
  * this function returns, and `GET /nodes/:ref/brief` is a route away whenever the web client
  * wants the same summary.
  *
- * What the brief deliberately does NOT contain in M1:
+ * **Pinned Decisions arrived in M2 and are here now.** M1's version of this comment said they
+ * were absent rather than empty, because `"decisions": []` would have told an agent that nobody
+ * had decided anything — a claim about the studio rather than about the milestone. Chat exists,
+ * so the array means what it says. What it carries is deliberately NOT a `Message`: a decision
+ * arrives as who settled it, when, why, and a capped plain-text excerpt, because this read has to
+ * stay cheap enough that an agent makes it before every action rather than rationing it. Anything
+ * that needs the block body has the `messageId` and can fetch exactly the ones it cares about.
  *
- *   - **Pinned decisions** and **message digests**. D3 put chat out of Milestone 1, so there is
- *     nothing to pin and nothing to digest. The fields are absent rather than empty or faked —
- *     an agent that reads `"pinned_decisions": []` concludes nobody has decided anything, which
- *     is a different and wronger claim than "this system has no decisions yet".
- *   - **Inherited facets.** Facet inheritance resolution is M2 (`decisions.md`), so
- *     `facets.direct` is the whole truth and `facets.inherited` would be a guess.
+ * A *message digest* is still not here, and that is a decision rather than an omission. Descendant
+ * activity is opt-in per node (`channel.digest_descendants`) and is its own read —
+ * `getChannelDigest` — because folding an unbounded, opt-in firehose into the one call an agent
+ * makes to orient is how a brief stops being cheap.
  *
- * Everything here is shaped, counted, or capped. The brief must stay cheap enough that an agent
- * reads it before every action rather than rationing it.
+ * Still deliberately absent: **inherited facets**. Facet inheritance resolution is M2's other
+ * half (`decisions.md`), so `facets.direct` is the whole truth and `facets.inherited` would be a
+ * guess.
+ *
+ * Everything here is shaped, counted, or capped.
  */
 
 export interface BriefState {
@@ -66,6 +73,22 @@ export interface BriefEvent {
   payload: Record<string, unknown>;
 }
 
+/**
+ * A pinned Decision on this node's channel.
+ *
+ * `decidedBy` is a handle rather than a UUID: the brief is read by people and by agents writing
+ * prose, and neither of them can do anything with an id. `excerpt` is plain text flattened out of
+ * the blocks and capped — the body itself is a block array, and rendering it is not this read's
+ * job.
+ */
+export interface BriefDecision {
+  messageId: string;
+  decidedBy: string | null;
+  decidedAt: Date;
+  note: string | null;
+  excerpt: string;
+}
+
 export interface NodeBrief {
   node: Node;
   state: BriefState;
@@ -96,6 +119,12 @@ export interface NodeBrief {
   blocking: BriefEdgeRef[];
   /** Non-`blocks` edges, counted by kind. The graph is legible without listing every link. */
   relatedCounts: Record<string, number>;
+  /**
+   * Pinned Decisions on this node's channel, most recently decided first, capped by
+   * `decisionLimit`. Superseded and deleted ones are excluded: the question a brief answers is
+   * what holds now, and how it got there is `GET /nodes/:ref/decisions?includeSuperseded=true`.
+   */
+  decisions: BriefDecision[];
   activity: {
     /** Events for this node and its descendants in the last 7 days. */
     events7d: number;
@@ -115,12 +144,22 @@ export interface NodeBriefOptions {
   activityLimit?: number;
   /** Notable children to name. Clamped to 0..25. */
   notableLimit?: number;
+  /** Pinned Decisions to include, newest first. Clamped to 0..25. */
+  decisionLimit?: number;
   /** Include archived children and descendants in counts. Defaults to false. */
   includeArchived?: boolean;
 }
 
 const DEFAULT_ACTIVITY_LIMIT = 5;
 const DEFAULT_NOTABLE_LIMIT = 5;
+/**
+ * Five decisions. Low on purpose: a node with more than five live, unsuperseded decisions has a
+ * decision list to read, not a summary to glance at, and `GET /nodes/:ref/decisions` pages it.
+ */
+const DEFAULT_DECISION_LIMIT = 5;
+
+/** The excerpt cap, matched to the one every message event carries. */
+const DECISION_EXCERPT_LENGTH = 280;
 
 /** Blocked before active before open before done before dropped — worst news first. */
 const NOTABLE_ORDER: Record<StateCategory, number> = {
@@ -176,6 +215,7 @@ export async function getNodeBrief(
   const target = resolved.node;
   const activityLimit = clamp(options.activityLimit, DEFAULT_ACTIVITY_LIMIT, 50);
   const notableLimit = clamp(options.notableLimit, DEFAULT_NOTABLE_LIMIT, 25);
+  const decisionLimit = clamp(options.decisionLimit, DEFAULT_DECISION_LIMIT, 25);
   const includeArchived = options.includeArchived ?? false;
   const archivedFilter = includeArchived ? sql`true` : sql`n.archived_at IS NULL`;
 
@@ -380,6 +420,44 @@ export async function getNodeBrief(
     }
   }
 
+  // --- pinned decisions ----------------------------------------------------
+  // Served by `message_decision_idx (channel_id, decided_at DESC) WHERE is_decision AND
+  // deleted_at IS NULL`, which 0001 reserved and 0005 deliberately left alone. The excerpt is cut
+  // in SQL by the same `jsonb_block_text()` that feeds the search index, so the brief and search
+  // agree about what a message says without a second definition of "the text of a block array".
+  const decisionRows =
+    decisionLimit === 0
+      ? { rows: [] as const }
+      : await exec.execute<{
+          message_id: string;
+          decided_by: string | null;
+          decided_at: Date | string;
+          note: string | null;
+          excerpt: string;
+        }>(sql`
+          SELECT m.id                                        AS message_id,
+                 p.handle                                    AS decided_by,
+                 m.decided_at                                AS decided_at,
+                 m.decision_note                             AS note,
+                 left(jsonb_block_text(m.body), ${DECISION_EXCERPT_LENGTH}) AS excerpt
+            FROM message m
+            LEFT JOIN principal p ON p.id = m.decided_by
+           WHERE m.channel_id = ${target.id}::uuid
+             AND m.is_decision
+             AND m.deleted_at IS NULL
+             AND m.superseded_by IS NULL
+           ORDER BY m.decided_at DESC
+           LIMIT ${decisionLimit}
+        `);
+
+  const decisions: BriefDecision[] = decisionRows.rows.map((row) => ({
+    messageId: row.message_id,
+    decidedBy: row.decided_by,
+    decidedAt: toDate(row.decided_at),
+    note: row.note,
+    excerpt: row.excerpt,
+  }));
+
   // --- activity ------------------------------------------------------------
   const [activityCounts] = (
     await exec.execute<{ events_7d: string | number; last_at: Date | string | null }>(sql`
@@ -449,6 +527,7 @@ export async function getNodeBrief(
     resolvedBlockers,
     blocking,
     relatedCounts,
+    decisions,
     activity: {
       events7d: Number(activityCounts?.events_7d ?? 0),
       lastEventAt:

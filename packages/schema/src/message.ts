@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { nodeRefSchema, pathSchema, uuidSchema } from './primitives.js';
+import { nodeRefSchema, pathSchema, queryFlagSchema, uuidSchema } from './primitives.js';
 import { cursorPageFields, pageOrderSchema, pageQueryFields } from './page.js';
 
 /**
@@ -196,7 +196,7 @@ export const listChannelMessagesQuerySchema = z.object({
   order: pageOrderSchema.default('newest'),
   threadTs: uuidSchema.optional(),
   /** Tombstones. Off by default; a client that renders them asks for them. */
-  includeDeleted: z.coerce.boolean().default(false),
+  includeDeleted: queryFlagSchema.default(false),
 });
 export type ListChannelMessagesQuery = z.infer<typeof listChannelMessagesQuerySchema>;
 
@@ -209,8 +209,8 @@ export type ListChannelMessagesQuery = z.infer<typeof listChannelMessagesQuerySc
 export const listDecisionsQuerySchema = z.object({
   ...pageQueryFields,
   /** Roll up decisions from every channel beneath this node as well as its own. */
-  includeDescendants: z.coerce.boolean().default(false),
-  includeSuperseded: z.coerce.boolean().default(false),
+  includeDescendants: queryFlagSchema.default(false),
+  includeSuperseded: queryFlagSchema.default(false),
 });
 export type ListDecisionsQuery = z.infer<typeof listDecisionsQuerySchema>;
 
@@ -263,7 +263,7 @@ export type OutboundReference = z.infer<typeof outboundReferenceSchema>;
 export const listInboundReferencesQuerySchema = z.object({
   ...pageQueryFields,
   /** Include mentions of any node beneath this one, not only of this node. */
-  includeDescendants: z.coerce.boolean().default(false),
+  includeDescendants: queryFlagSchema.default(false),
 });
 export type ListInboundReferencesQuery = z.infer<typeof listInboundReferencesQuerySchema>;
 
@@ -314,8 +314,8 @@ export type DigestEntry = z.infer<typeof digestEntrySchema>;
 export const channelDigestQuerySchema = z.object({
   ...pageQueryFields,
   /** Exclude this node's own channel and report only what is beneath it. */
-  descendantsOnly: z.coerce.boolean().default(false),
-  includeDeleted: z.coerce.boolean().default(false),
+  descendantsOnly: queryFlagSchema.default(false),
+  includeDeleted: queryFlagSchema.default(false),
 });
 export type ChannelDigestQuery = z.infer<typeof channelDigestQuerySchema>;
 
@@ -390,6 +390,16 @@ export type InboundReferencePage = z.infer<typeof inboundReferencePageSchema>;
 
 export const digestPageSchema = z.object({
   entries: z.array(digestEntrySchema),
+  /**
+   * Whether this node opted in.
+   *
+   * The digest answers for any branch — "show me what happened under here" is a reasonable
+   * question about any of them — so the flag cannot be inferred from the presence of entries.
+   * It travels with the page because the flag is exactly what tells a client whether to MERGE
+   * the rollup into the channel view by default, and asking for it separately would be a second
+   * request to render one pane.
+   */
+  digestDescendants: z.boolean(),
   ...cursorPageFields,
 });
 export type DigestPage = z.infer<typeof digestPageSchema>;

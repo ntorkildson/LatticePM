@@ -201,6 +201,61 @@ describe('realtime', () => {
     }
   });
 
+  it('delivers a #path mention to the REFERENCED node’s subscriber, not the poster’s', async () => {
+    // The behaviour chat exists for: a message in one channel pulls attention to another node,
+    // and it does so with no new fanout rule — `reference.created` carries the TARGET as its
+    // `node_id`, so an ordinary subtree subscription already delivers it.
+    const game = await h.client.nodes.create({ title: 'Game', slug: 'Game', kind: 'area' });
+    const combat = await h.client.nodes.create({
+      parent: { id: game.node.id },
+      title: 'Combat',
+      slug: 'Combat',
+      kind: 'feature',
+    });
+    const inventory = await h.client.nodes.create({
+      parent: { id: game.node.id },
+      title: 'Inventory',
+      slug: 'Inventory',
+      kind: 'feature',
+    });
+
+    const seen: Event[] = [];
+    const { subscription } = collect({
+      scope: { mode: 'subtree', path: 'Game.Inventory' },
+      onEvent: (event) => seen.push(event),
+    });
+
+    try {
+      await subscription.ready();
+      const posted = await h.client.chat.post({
+        channel: { id: combat.node.id },
+        body: [{ type: 'text', spans: [{ text: 'blocked on #Game.Inventory' }] }],
+      });
+
+      const events = await until(
+        'the reference event',
+        () => seen,
+        (collected) => collected.length >= 1,
+      );
+      // The `message.posted` event went to Game.Combat and must NOT be here.
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(events.map((event) => event.kind)).toEqual(['reference.created']);
+      expect(events[0]!.nodeId).toBe(inventory.node.id);
+      expect(events[0]!.payload).toMatchObject({
+        message_id: posted.message.id,
+        source_path: 'Game.Combat',
+        ref_text: '#Game.Inventory',
+      });
+      // The socket frame is the same object `GET /events` returns, decoded the same way.
+      expect(events[0]!.at).toBeInstanceOf(Date);
+      expect(typeof events[0]!.seq).toBe('bigint');
+      const replayed = await h.client.events.list({ afterSeq: events[0]!.seq - 1n, limit: 1 });
+      expect(replayed.events[0]).toEqual(events[0]);
+    } finally {
+      subscription.close();
+    }
+  });
+
   it('replays from afterSeq before streaming live', async () => {
     const game = await h.client.nodes.create({ title: 'Game', slug: 'Game', kind: 'area' });
     await h.client.nodes.create({ title: 'Tech', slug: 'Tech', kind: 'area' });

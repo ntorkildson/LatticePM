@@ -15,6 +15,39 @@ import {
   decodePathGrant,
   decodePrincipal,
   decodeSession,
+  channelSettingsChangeWireSchema,
+  channelSettingsWireSchema,
+  decidedMessageWireSchema,
+  decisionPageWireSchema,
+  decodeChannelSettings,
+  decodeChannelUnread,
+  decodeDigestEntry,
+  decodeInboundReference,
+  decodeMessage,
+  decodeOutboundReference,
+  digestPageWireSchema,
+  editedMessageWireSchema,
+  inboundReferencePageWireSchema,
+  messagePageWireSchema,
+  messageWireSchema,
+  outboundReferenceListWireSchema,
+  postedMessageWireSchema,
+  readReceiptWireSchema,
+  unreadListWireSchema,
+  type ChannelSettings,
+  type ChannelUnread,
+  type DecisionPage,
+  type DigestPage,
+  type InboundReferencePage,
+  type MarkChannelReadInput,
+  type Message,
+  type MessageBody,
+  type MessagePage,
+  type OutboundReference,
+  type PageOrder,
+  type PostMessageInput,
+  type SetChannelDigestInput,
+  type MessageWire,
   edgeListWireSchema,
   inviteListWireSchema,
   pathGrantListWireSchema,
@@ -100,6 +133,21 @@ function refSegment(ref: NodeRefLike): string {
   return encodeURIComponent('id' in ref ? ref.id : ref.path);
 }
 
+/**
+ * A `NodeRefLike` as the object shape a request BODY carries.
+ *
+ * `refSegment` is the same idea for a URL segment, where the server discriminates. In a body the
+ * shape has to be discriminated here, by the same rule the server uses: a UUID contains hyphens
+ * and no dots, a path is dot-separated and its segments may not begin with a hyphen, and no
+ * string is both.
+ */
+function toNodeRef(ref: NodeRefLike): NodeRef {
+  if (typeof ref !== 'string') return ref;
+  return UUID_PATTERN.test(ref) ? { id: ref } : { path: ref };
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export interface SubtreeEntry {
   node: Node;
   depth: number;
@@ -118,6 +166,42 @@ export interface EventPage {
   events: Event[];
   /** Pass back as `afterSeq`. Null when the log has been read to its end. */
   nextCursor: bigint | null;
+}
+
+/**
+ * What posting returns.
+ *
+ * `unresolvedReferences` is the half nobody expects and the half that matters: `#path` tokens
+ * that parsed but named no node. The message still posted — a mention of something that does not
+ * exist yet is a normal thing to type — and the composer renders those as plain text and says so.
+ */
+export interface PostedMessage {
+  message: Message;
+  references: OutboundReference[];
+  unresolvedReferences: string[];
+  eventSeq: bigint;
+}
+
+export interface EditedMessage {
+  message: Message;
+  references: OutboundReference[];
+  unresolvedReferences: string[];
+  /** The edit itself, then one per reference added or removed. */
+  eventSeqs: bigint[];
+}
+
+export interface DecidedMessage {
+  message: Message;
+  /** The decision this one replaced, already carrying its `supersededBy`. */
+  superseded: Message | null;
+  eventSeq: bigint;
+}
+
+export interface ReadReceipt {
+  channelId: string;
+  lastReadAt: Date;
+  lastReadMessageId: string | null;
+  unread: number;
 }
 
 /**
@@ -691,6 +775,285 @@ export class LatticeClient {
   };
 
   // -------------------------------------------------------------------------
+  // Chat
+  // -------------------------------------------------------------------------
+
+  /**
+   * A node's channel.
+   *
+   * Every method takes a node — a UUID, a dot path, or a `NodeRef` — because `channel.id IS
+   * node.id` and there is no channel identifier to hold instead. The page-returning methods hand
+   * back an opaque `nextCursor`; feed it straight back as `cursor` and never parse it (`page.ts`
+   * in `@lattice/schema` says why).
+   */
+  readonly chat = {
+    /**
+     * Post a message.
+     *
+     * `references` comes back resolved and `unresolvedReferences` lists the `#path` tokens that
+     * matched no node — the composer needs both, because a mention typo is the single most likely
+     * thing to go wrong with chat and finding out on the next page load is finding out too late.
+     */
+    post: async (
+      input: Omit<PostMessageInput, 'channel'> & { channel: NodeRefLike },
+      options?: RequestOptions,
+    ): Promise<PostedMessage> => {
+      const response = await this.http.request('POST', '/messages', postedMessageWireSchema, {
+        body: { ...input, channel: toNodeRef(input.channel) },
+        ...(options === undefined ? {} : { options }),
+      });
+      return {
+        message: decodeMessage(response.data.message),
+        references: response.data.references.map(decodeOutboundReference),
+        unresolvedReferences: response.data.unresolvedReferences,
+        eventSeq: BigInt(response.data.eventSeq),
+      };
+    },
+
+    /** Replace a message's body. The author's own only. */
+    edit: async (
+      id: string,
+      body: MessageBody,
+      options?: RequestOptions,
+    ): Promise<EditedMessage> => {
+      const response = await this.http.request(
+        'PATCH',
+        `/messages/${encodeURIComponent(id)}`,
+        editedMessageWireSchema,
+        { body: { body }, ...(options === undefined ? {} : { options }) },
+      );
+      return {
+        message: decodeMessage(response.data.message),
+        references: response.data.references.map(decodeOutboundReference),
+        unresolvedReferences: response.data.unresolvedReferences,
+        eventSeqs: response.data.eventSeqs.map((seq) => BigInt(seq)),
+      };
+    },
+
+    /** Soft delete. The author's own, or an admin's call. */
+    delete: async (id: string, options?: RequestOptions): Promise<bigint> => {
+      const response = await this.http.request(
+        'DELETE',
+        `/messages/${encodeURIComponent(id)}`,
+        eventAckWireSchema,
+        options === undefined ? {} : { options },
+      );
+      return BigInt(response.data.eventSeq);
+    },
+
+    get: async (id: string): Promise<Message> => {
+      const response = await this.http.request(
+        'GET',
+        `/messages/${encodeURIComponent(id)}`,
+        messageWireSchema,
+      );
+      return decodeMessage(response.data);
+    },
+
+    /** Pin a message as a Decision. `write` on the node, not `post` — see the route description. */
+    decide: async (
+      id: string,
+      input: { note?: string; supersedes?: string } = {},
+      options?: RequestOptions,
+    ): Promise<DecidedMessage> => {
+      const response = await this.http.request(
+        'POST',
+        `/messages/${encodeURIComponent(id)}/decide`,
+        decidedMessageWireSchema,
+        { body: input, ...(options === undefined ? {} : { options }) },
+      );
+      return decodeDecided(response.data);
+    },
+
+    undecide: async (id: string, options?: RequestOptions): Promise<DecidedMessage> => {
+      const response = await this.http.request(
+        'POST',
+        `/messages/${encodeURIComponent(id)}/undecide`,
+        decidedMessageWireSchema,
+        { body: {}, ...(options === undefined ? {} : { options }) },
+      );
+      return decodeDecided(response.data);
+    },
+
+    /** One page of a channel. Omit `threadTs` for the top level, supply it for that thread. */
+    messages: async (
+      ref: NodeRefLike,
+      query: {
+        limit?: number;
+        cursor?: string;
+        order?: PageOrder;
+        threadTs?: string;
+        includeDeleted?: boolean;
+      } = {},
+    ): Promise<MessagePage> => {
+      const response = await this.http.request(
+        'GET',
+        `/nodes/${refSegment(ref)}/messages`,
+        messagePageWireSchema,
+        { query: { ...query } },
+      );
+      return {
+        messages: response.data.messages.map(decodeMessage),
+        nextCursor: response.data.nextCursor,
+        hasMore: response.data.hasMore,
+      };
+    },
+
+    decisions: async (
+      ref: NodeRefLike,
+      query: {
+        limit?: number;
+        cursor?: string;
+        includeDescendants?: boolean;
+        includeSuperseded?: boolean;
+      } = {},
+    ): Promise<DecisionPage> => {
+      const response = await this.http.request(
+        'GET',
+        `/nodes/${refSegment(ref)}/decisions`,
+        decisionPageWireSchema,
+        {
+          query: {
+            limit: query.limit,
+            cursor: query.cursor,
+            includeDescendants: query.includeDescendants,
+            includeSuperseded: query.includeSuperseded,
+          },
+        },
+      );
+      return {
+        decisions: response.data.decisions.map(decodeMessage),
+        nextCursor: response.data.nextCursor,
+        hasMore: response.data.hasMore,
+      };
+    },
+
+    /** What has been said about this node, from any channel in the tree. */
+    inboundReferences: async (
+      ref: NodeRefLike,
+      query: { limit?: number; cursor?: string; includeDescendants?: boolean } = {},
+    ): Promise<InboundReferencePage> => {
+      const response = await this.http.request(
+        'GET',
+        `/nodes/${refSegment(ref)}/references`,
+        inboundReferencePageWireSchema,
+        {
+          query: {
+            limit: query.limit,
+            cursor: query.cursor,
+            includeDescendants: query.includeDescendants,
+          },
+        },
+      );
+      return {
+        references: response.data.references.map(decodeInboundReference),
+        nextCursor: response.data.nextCursor,
+        hasMore: response.data.hasMore,
+      };
+    },
+
+    /** The nodes one message mentions. */
+    outboundReferences: async (id: string): Promise<OutboundReference[]> => {
+      const response = await this.http.request(
+        'GET',
+        `/messages/${encodeURIComponent(id)}/references`,
+        outboundReferenceListWireSchema,
+      );
+      return response.data.references.map(decodeOutboundReference);
+    },
+
+    /**
+     * Recent activity across a node's subtree.
+     *
+     * A read-side view, never a merge: the parent's own channel stays exactly its own whether or
+     * not the digest is on. `digestDescendants` on the response reports whether this node opted
+     * in, which is what tells a client to merge the rollup into its channel view by default.
+     */
+    digest: async (
+      ref: NodeRefLike,
+      query: {
+        limit?: number;
+        cursor?: string;
+        descendantsOnly?: boolean;
+        includeDeleted?: boolean;
+      } = {},
+    ): Promise<DigestPage> => {
+      const response = await this.http.request(
+        'GET',
+        `/nodes/${refSegment(ref)}/digest`,
+        digestPageWireSchema,
+        {
+          query: {
+            limit: query.limit,
+            cursor: query.cursor,
+            descendantsOnly: query.descendantsOnly,
+            includeDeleted: query.includeDeleted,
+          },
+        },
+      );
+      return {
+        entries: response.data.entries.map(decodeDigestEntry),
+        digestDescendants: response.data.digestDescendants,
+        nextCursor: response.data.nextCursor,
+        hasMore: response.data.hasMore,
+      };
+    },
+
+    channelSettings: async (ref: NodeRefLike): Promise<ChannelSettings> => {
+      const response = await this.http.request(
+        'GET',
+        `/nodes/${refSegment(ref)}/channel`,
+        channelSettingsWireSchema,
+      );
+      return decodeChannelSettings(response.data);
+    },
+
+    setDigest: async (
+      input: Omit<SetChannelDigestInput, 'node'> & { node: NodeRefLike },
+      options?: RequestOptions,
+    ): Promise<{ settings: ChannelSettings; eventSeq: bigint }> => {
+      const response = await this.http.request(
+        'POST',
+        '/channels/digest',
+        channelSettingsChangeWireSchema,
+        {
+          body: { ...input, node: toNodeRef(input.node) },
+          ...(options === undefined ? {} : { options }),
+        },
+      );
+      return {
+        settings: decodeChannelSettings(response.data.settings),
+        eventSeq: BigInt(response.data.eventSeq),
+      };
+    },
+
+    /** Move your read cursor. Omit `messageId` for "everything currently in this channel". */
+    markRead: async (
+      input: Omit<MarkChannelReadInput, 'channel'> & { channel: NodeRefLike },
+      options?: RequestOptions,
+    ): Promise<ReadReceipt> => {
+      const response = await this.http.request('POST', '/channels/read', readReceiptWireSchema, {
+        body: { ...input, channel: toNodeRef(input.channel) },
+        ...(options === undefined ? {} : { options }),
+      });
+      return {
+        channelId: response.data.channelId,
+        lastReadAt: new Date(response.data.lastReadAt),
+        lastReadMessageId: response.data.lastReadMessageId,
+        unread: response.data.unread,
+      };
+    },
+
+    /** Every channel you are behind on. Unpaginated and capped. */
+    unread: async (query: { under?: string; limit?: number } = {}): Promise<ChannelUnread[]> => {
+      const response = await this.http.request('GET', '/unread', unreadListWireSchema, {
+        query: { under: query.under, limit: query.limit },
+      });
+      return response.data.channels.map(decodeChannelUnread);
+    },
+  };
+
+  // -------------------------------------------------------------------------
   // Workflows and node kinds
   // -------------------------------------------------------------------------
 
@@ -907,6 +1270,19 @@ type ChangePasswordArgs = z.input<typeof changePasswordInputSchema>;
 const logoutResultSchema = z.object({ revoked: z.number().int().min(0) });
 const revokeSessionResultSchema = z.object({ revoked: z.boolean() });
 const changePasswordResultSchema = z.object({ sessionsRevoked: z.number().int().min(0) });
+
+/** Both decision endpoints answer with the same shape. */
+function decodeDecided(wire: {
+  message: MessageWire;
+  superseded: MessageWire | null;
+  eventSeq: string;
+}): DecidedMessage {
+  return {
+    message: decodeMessage(wire.message),
+    superseded: wire.superseded === null ? null : decodeMessage(wire.superseded),
+    eventSeq: BigInt(wire.eventSeq),
+  };
+}
 
 function decodeAuthSession(wire: AuthSessionWire): AuthSession {
   return {

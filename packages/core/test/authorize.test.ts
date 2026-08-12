@@ -14,6 +14,9 @@ import { createHarness, type Harness } from './helpers/harness.js';
 
 const ALL_ACTIONS: Action[] = ['read', 'write', 'post', 'assign', 'admin'];
 
+/** A minimal message body, for the chat half of the sweep. */
+const BODY = [{ type: 'text', spans: [{ text: 'nope' }] }];
+
 /** A node is only ever read for its `path` and its `id` by the policy. */
 function fakeNode(path: string): Node {
   return {
@@ -109,6 +112,12 @@ describe('the permission seam', () => {
       kind: 'relates-to',
       src: { id: node.node.id },
       dst: { id: other.node.id },
+    });
+    // Likewise a real message: every `/messages/:id` method resolves the row before it knows
+    // which channel node to authorize against.
+    const message = await permissive.postMessage(h.nate, {
+      channel: { id: node.node.id },
+      body: BODY,
     });
 
     const attempts: Array<[string, () => Promise<unknown>]> = [
@@ -209,6 +218,36 @@ describe('the permission seam', () => {
       ],
       ['listPathGrants', () => strict.listPathGrants(h.nate)],
       ['revokePathGrant', () => strict.revokePathGrant(h.nate, { id: node.node.id })],
+
+      // M2 chat. The message-id methods are given a REAL message for the same reason `deleteEdge`
+      // is given a real edge: they load the row to find out which node to authorize against, so a
+      // bogus id would 404 before reaching the seam and the sweep would pass without proving
+      // anything.
+      [
+        'postMessage',
+        () => strict.postMessage(h.nate, { channel: { id: node.node.id }, body: BODY }),
+      ],
+      ['editMessage', () => strict.editMessage(h.nate, { id: message.message.id, body: BODY })],
+      ['deleteMessage', () => strict.deleteMessage(h.nate, { id: message.message.id })],
+      ['decideMessage', () => strict.decideMessage(h.nate, { id: message.message.id })],
+      ['undecideMessage', () => strict.undecideMessage(h.nate, { id: message.message.id })],
+      ['getMessage', () => strict.getMessage(h.nate, message.message.id)],
+      ['listChannelMessages', () => strict.listChannelMessages(h.nate, { id: node.node.id })],
+      ['listDecisions', () => strict.listDecisions(h.nate, { id: node.node.id })],
+      ['listInboundReferences', () => strict.listInboundReferences(h.nate, { id: node.node.id })],
+      ['listOutboundReferences', () => strict.listOutboundReferences(h.nate, message.message.id)],
+      ['getChannelSettings', () => strict.getChannelSettings(h.nate, { id: node.node.id })],
+      [
+        'setChannelDigest',
+        () =>
+          strict.setChannelDigest(h.nate, {
+            node: { id: node.node.id },
+            digestDescendants: true,
+          }),
+      ],
+      ['getChannelDigest', () => strict.getChannelDigest(h.nate, { id: node.node.id })],
+      ['markChannelRead', () => strict.markChannelRead(h.nate, { channel: { id: node.node.id } })],
+      ['listUnread', () => strict.listUnread(h.nate)],
     ];
 
     for (const [name, attempt] of attempts) {

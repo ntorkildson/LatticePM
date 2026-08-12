@@ -238,6 +238,26 @@ export const briefEdgeRefWireSchema = briefNodeRefSchema.extend({
   note: z.string().nullable(),
 });
 
+/**
+ * A pinned Decision, as the brief carries it.
+ *
+ * Not a `Message`. The brief is the one read an agent is expected to make before every action,
+ * and its cost has to stay low enough that it is not rationed — so a decision arrives as who
+ * settled it, when, why, and a capped plain-text excerpt of what was actually said, rather than
+ * as a block body a reader would have to render to understand. `messageId` is there so anything
+ * that needs the full message can fetch exactly the ones it cares about.
+ */
+export const briefDecisionWireSchema = z.object({
+  messageId: uuidSchema,
+  /** The handle of whoever pinned it, not their id: the brief is read by humans and agents. */
+  decidedBy: z.string().nullable(),
+  decidedAt: isoTimestampSchema,
+  /** Why this is the decision, if the person who pinned it said. */
+  note: z.string().nullable(),
+  /** Plain text flattened out of the blocks, capped. Never the body. */
+  excerpt: z.string(),
+});
+
 export const briefEventWireSchema = z.object({
   seq: seqStringSchema,
   at: isoTimestampSchema,
@@ -278,6 +298,15 @@ export const nodeBriefWireSchema = z.object({
   blocking: z.array(briefEdgeRefWireSchema),
   /** Non-`blocks` edges, counted by kind. */
   relatedCounts: z.record(z.number().int().min(0)),
+  /**
+   * Pinned Decisions on this node's channel, most recently decided first, capped.
+   *
+   * M1 left this out and said so explicitly: chat was out of scope, and `"decisions": []` would
+   * have told an agent that nobody had decided anything — a claim about the studio rather than
+   * about the milestone. Chat exists now, so an empty array means what it says. Superseded and
+   * deleted decisions are excluded: the question a brief answers is what holds now.
+   */
+  decisions: z.array(briefDecisionWireSchema),
   activity: z.object({
     events7d: z.number().int().min(0),
     lastEventAt: isoTimestampSchema.nullable(),
@@ -317,6 +346,13 @@ export function encodeNodeBrief(brief: {
   resolvedBlockers: number;
   blocking: z.infer<typeof briefEdgeRefWireSchema>[];
   relatedCounts: Record<string, number>;
+  decisions: {
+    messageId: string;
+    decidedBy: string | null;
+    decidedAt: Date;
+    note: string | null;
+    excerpt: string;
+  }[];
   activity: {
     events7d: number;
     lastEventAt: Date | null;
@@ -335,6 +371,10 @@ export function encodeNodeBrief(brief: {
     ...brief,
     node: encodeNode(brief.node),
     assignee: brief.assignee === null ? null : encodePrincipal(brief.assignee),
+    decisions: brief.decisions.map((decision) => ({
+      ...decision,
+      decidedAt: encodeDate(decision.decidedAt),
+    })),
     activity: {
       events7d: brief.activity.events7d,
       lastEventAt:
@@ -356,9 +396,13 @@ export function encodeNodeBrief(brief: {
  * `@lattice/schema` sits below core and depending on it would invert the stack. The structural
  * type is checked at the SDK's call site instead, which is where it matters.
  */
-export type NodeBriefDecoded = Omit<NodeBriefWire, 'node' | 'assignee' | 'activity' | 'cursor'> & {
+export type NodeBriefDecoded = Omit<
+  NodeBriefWire,
+  'node' | 'assignee' | 'decisions' | 'activity' | 'cursor'
+> & {
   node: Node;
   assignee: Principal | null;
+  decisions: (Omit<z.infer<typeof briefDecisionWireSchema>, 'decidedAt'> & { decidedAt: Date })[];
   activity: {
     events7d: number;
     lastEventAt: Date | null;
@@ -375,6 +419,10 @@ export function decodeNodeBrief(wire: NodeBriefWire): NodeBriefDecoded {
     ...wire,
     node: decodeNode(wire.node),
     assignee: wire.assignee === null ? null : decodePrincipal(wire.assignee),
+    decisions: wire.decisions.map((decision) => ({
+      ...decision,
+      decidedAt: decodeDate(decision.decidedAt),
+    })),
     activity: {
       events7d: wire.activity.events7d,
       lastEventAt:
@@ -671,6 +719,17 @@ export function encodeChannelSettings(settings: ChannelSettings): ChannelSetting
   return { ...settings, createdAt: encodeDate(settings.createdAt) };
 }
 
+export function decodeChannelSettings(wire: ChannelSettingsWire): ChannelSettings {
+  return { ...wire, createdAt: decodeDate(wire.createdAt) };
+}
+
+/** What toggling the digest returns: the settings, plus the event the change emitted. */
+export const channelSettingsChangeWireSchema = z.object({
+  settings: channelSettingsWireSchema,
+  eventSeq: seqStringSchema,
+});
+export type ChannelSettingsChangeWire = z.infer<typeof channelSettingsChangeWireSchema>;
+
 export const channelUnreadWireSchema = channelUnreadSchema.extend({
   lastReadAt: isoTimestampSchema.nullable(),
   lastMessageAt: isoTimestampSchema.nullable(),
@@ -771,6 +830,8 @@ export const outboundReferenceListWireSchema = z.object({
 
 export const digestPageWireSchema = z.object({
   entries: z.array(digestEntryWireSchema),
+  /** Whether this node opted in, and therefore whether a client merges the rollup by default. */
+  digestDescendants: z.boolean(),
   ...cursorPageFields,
 });
 export type DigestPageWire = z.infer<typeof digestPageWireSchema>;

@@ -61,9 +61,11 @@ function registerNodeBrief(server: McpServer, deps: McpDeps): void {
         'its category and the workflow it comes from), assignee, facets, a rollup of children by ' +
         'state category with the notable ones named, open blockers from the edge graph with the ' +
         'blocking node and its state, what this node blocks, and recent activity from the event ' +
-        'log. Ends with a `cursor` — pass it to changelog later instead of re-reading the brief. ' +
-        'Fields with nothing in them are omitted. There is no chat in Milestone 1, so there are ' +
-        'no pinned decisions and no message digest: those keys are absent rather than empty.',
+        'log, plus the pinned Decisions that hold on this node — who settled what, when, and why. ' +
+        'Ends with a `cursor` — pass it to changelog later instead of re-reading the brief. ' +
+        'Fields with nothing in them are omitted, so an absent `decisions` key means nothing has ' +
+        'been decided here rather than that decisions do not exist. Descendant chat activity is ' +
+        'deliberately not included: it is opt-in per node and unbounded.',
       inputSchema: {
         node: z.string().describe('Node path (Game.Inventory.UI) or UUID.'),
         activityLimit: z
