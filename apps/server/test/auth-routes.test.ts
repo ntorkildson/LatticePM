@@ -319,6 +319,101 @@ describe('roles over HTTP', () => {
   });
 });
 
+/**
+ * The `Boolean('false') === true` defect, per flag.
+ *
+ * `z.coerce.boolean()` is `Boolean(value)`, so every one of these turned ON when a client asked
+ * for it OFF — with a 200, so nothing anywhere reported a problem. Phase 3 fixed its own six
+ * flags with `queryFlagSchema` and left these three; a test per flag is what stops them coming
+ * back the next time somebody reaches for the obvious spelling.
+ */
+describe('a query-string `false` means false', () => {
+  it('GET /grants?includeRevoked=false omits revoked grants', async () => {
+    const { cookie } = await registerOwner();
+    const owner = { token: null, headers: { cookie } } as const;
+
+    const invite = await raw(h, 'POST', '/invites', { ...owner, body: { role: 'contractor' } });
+    const inviteToken = (invite.body as { token: string }).token;
+    const dana = await raw(h, 'POST', '/auth/register', {
+      token: null,
+      body: {
+        handle: 'dana',
+        displayName: 'Dana',
+        password: PASSWORD,
+        inviteToken,
+      },
+    });
+    const danaId = (dana.body as { principal: { id: string } }).principal.id;
+
+    const game = await raw(h, 'POST', '/nodes', {
+      ...owner,
+      body: { title: 'Game', kind: 'area' },
+    });
+    const gameId = (game.body as { node: { id: string } }).node.id;
+    const grant = await raw(h, 'POST', '/grants', {
+      ...owner,
+      body: { principalId: danaId, node: { id: gameId }, actions: ['write'] },
+    });
+    const grantId = (grant.body as { id: string }).id;
+    await raw(h, 'POST', '/grants/revoke', { ...owner, body: { id: grantId } });
+
+    const excluded = await raw(h, 'GET', '/grants?includeRevoked=false', owner);
+    expect(excluded.status).toBe(200);
+    expect((excluded.body as { grants: unknown[] }).grants).toEqual([]);
+
+    const included = await raw(h, 'GET', '/grants?includeRevoked=true', owner);
+    expect((included.body as { grants: { id: string }[] }).grants.map((g) => g.id)).toEqual([
+      grantId,
+    ]);
+
+    // The default is the same as the explicit `false`, which is what makes the bug invisible
+    // until somebody sends the parameter in good faith.
+    const omitted = await raw(h, 'GET', '/grants', owner);
+    expect((omitted.body as { grants: unknown[] }).grants).toEqual([]);
+  });
+
+  it('GET /search?includeArchived=false does not widen the search', async () => {
+    const { cookie } = await registerOwner();
+    const owner = { token: null, headers: { cookie } } as const;
+
+    await raw(h, 'POST', '/nodes', { ...owner, body: { title: 'Game', kind: 'area' } });
+    const shelved = await raw(h, 'POST', '/nodes', {
+      ...owner,
+      body: { parent: { path: 'Game' }, title: 'Shelved', kind: 'feature' },
+    });
+    const shelvedId = (shelved.body as { node: { id: string } }).node.id;
+    await raw(h, 'POST', '/messages', {
+      ...owner,
+      body: {
+        channel: { id: shelvedId },
+        body: [{ type: 'text', spans: [{ text: 'quarterdeck manoeuvre' }] }],
+      },
+    });
+    await raw(h, 'POST', `/nodes/${shelvedId}/archive`, { ...owner, body: {} });
+
+    const excluded = await raw(h, 'GET', '/search?q=quarterdeck&includeArchived=false', owner);
+    expect(excluded.status).toBe(200);
+    expect((excluded.body as { results: unknown[] }).results).toEqual([]);
+
+    const included = await raw(h, 'GET', '/search?q=quarterdeck&includeArchived=true', owner);
+    expect((included.body as { results: unknown[] }).results).toHaveLength(1);
+  });
+
+  it('listPrincipalsQuerySchema parses `includeDisabled=false` as false', async () => {
+    // No route exposes this one — `GET /principals` takes no query — so the contract is where
+    // the assertion belongs. `listPrincipals` calls the same schema on whatever it is handed.
+    const { listPrincipalsQuerySchema } = await import('@lattice/schema');
+    expect(listPrincipalsQuerySchema.parse({ includeDisabled: 'false' })).toEqual({
+      includeDisabled: false,
+    });
+    expect(listPrincipalsQuerySchema.parse({ includeDisabled: '0' })).toEqual({
+      includeDisabled: false,
+    });
+    expect(listPrincipalsQuerySchema.parse({})).toEqual({ includeDisabled: true });
+    expect(() => listPrincipalsQuerySchema.parse({ includeDisabled: 'nope' })).toThrow();
+  });
+});
+
 describe('the SDK', () => {
   it('drives register, login, invite, grant, and logout end to end', async () => {
     // A client of its own, with its own cookie jar, so it cannot borrow the harness's token.

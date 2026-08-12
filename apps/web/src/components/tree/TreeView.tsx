@@ -13,7 +13,14 @@ import {
 } from '../../api/mutations.js';
 import { describeError } from '../../lib/errors.js';
 import { nodeHref, pathCrumbs, useNavigate } from '../../lib/router.js';
-import { childrenOf, flattenTree, sortKeyBounds, type TreeRow } from '../../lib/tree.js';
+import {
+  childrenOf,
+  flattenTree,
+  indexUnread,
+  sortKeyBounds,
+  type TreeRow,
+} from '../../lib/tree.js';
+import { useUnread } from '../../api/chat.js';
 import { useLattice } from '../../state/lattice.js';
 import { useExpansion } from '../../state/expansion.js';
 import { useWorkflowIndex } from '../state.js';
@@ -53,11 +60,23 @@ export function TreeView({
   selectedPath?: string | undefined;
   includeArchived: boolean;
 }): React.JSX.Element {
-  const { client } = useLattice();
+  const { client, authPhase } = useLattice();
   const navigate = useNavigate();
   const toasts = useToasts();
   const workflows = useWorkflowIndex();
   const expansion = useExpansion();
+
+  /**
+   * Where conversation is happening, on the spine of the product.
+   *
+   * One request for the whole tree, not one per row: `GET /unread` answers from the node side in
+   * a single statement, and a virtualised list of thousands of rows must never turn scrolling
+   * into fetching. The result is two maps the row renderer reads by id and by path, so a badge
+   * costs a lookup — including the one on a collapsed branch, which is where most conversation
+   * is happening at any moment.
+   */
+  const unread = useUnread(authPhase === 'in');
+  const unreadIndex = useMemo(() => indexUnread(unread.data ?? []), [unread.data]);
 
   const roots = useRoots(includeArchived);
   const expandedIds = useMemo(() => [...expansion.expanded], [expansion.expanded]);
@@ -440,6 +459,8 @@ export function TreeView({
                   index={virtualRow.index}
                   selected={virtualRow.index === cursor}
                   isCurrent={row.entry.node.id === selectedNodeId}
+                  unread={unreadIndex.own.get(row.entry.node.id) ?? 0}
+                  unreadBelow={row.expanded ? 0 : (unreadIndex.below.get(row.entry.node.path) ?? 0)}
                   workflows={workflows}
                   renaming={renaming === row.entry.node.id}
                   dragging={dragging === row.entry.node.id}

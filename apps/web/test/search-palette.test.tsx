@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { LatticeClient, SearchResponse } from '@lattice/sdk';
 import { SearchPalette } from '../src/components/search/SearchPalette.js';
 import { fixtureId, makeIndex, renderWithLattice } from './harness.js';
 
@@ -158,5 +159,103 @@ describe('SearchPalette', () => {
     const { user, onClose } = open();
     await user.type(screen.getByTestId('search-input'), 'inven{Escape}');
     expect(onClose).toHaveBeenCalled();
+  });
+});
+
+/**
+ * Messages in the palette.
+ *
+ * Two claims, and the second one is the whole reason they are a separate list. Message hits come
+ * from the server because their volume grows without bound; node hits are answered out of the
+ * corpus in this browser. So the node half must never wait for the message half — a round trip in
+ * front of the first keystroke would undo the one property this palette is built around.
+ */
+describe('SearchPalette, messages', () => {
+  const HIT: SearchResponse['results'][number] = {
+    kind: 'message',
+    id: fixtureId('msg'),
+    path: 'Game.Combat.HUD',
+    title: 'Combat HUD',
+    score: 39,
+    components: [],
+    highlights: [],
+    providerId: 'messages-pg',
+    channelId: fixtureId('Game.Combat.HUD'),
+    snippet: 'the ammo readout is blocked on #Game.Inventory.UI',
+  };
+
+  function openWithMessages(response: () => Promise<SearchResponse>): {
+    user: ReturnType<typeof userEvent.setup>;
+    search: ReturnType<typeof vi.fn>;
+  } {
+    const search = vi.fn(response);
+    const client = { search } as unknown as LatticeClient;
+    const user = userEvent.setup();
+    renderWithLattice(<SearchPalette onClose={vi.fn()} />, {
+      index: makeIndex(CORPUS),
+      context: { client },
+    });
+    return { user, search };
+  }
+
+  it('shows node hits immediately and does not wait for the server', async () => {
+    // A message search that never resolves. The node list must still be on screen.
+    const { user } = openWithMessages(() => new Promise<SearchResponse>(() => undefined));
+    await user.type(screen.getByTestId('search-input'), 'Inventory');
+
+    expect(screen.getAllByTestId('search-result').length).toBeGreaterThan(0);
+    expect(screen.queryByTestId('message-result')).toBeNull();
+    // And the section says what it is doing rather than pretending there is nothing.
+    await waitFor(() => expect(screen.getByTestId('message-section')).toBeInTheDocument());
+  });
+
+  it('lists message hits underneath the nodes, with the snippet the server cut', async () => {
+    const { user, search } = openWithMessages(() =>
+      Promise.resolve({
+        results: [HIT],
+        cursor: null,
+        providers: ['messages-pg'],
+        unavailable: false,
+        errors: [],
+        unsupported: [],
+      }),
+    );
+    await user.type(screen.getByTestId('search-input'), 'ammo readout');
+
+    const row = await screen.findByTestId('message-result', undefined, { timeout: 3000 });
+    expect(row).toHaveAttribute('data-path', 'Game.Combat.HUD');
+    expect(row).toHaveTextContent('the ammo readout is blocked on');
+    // Asked for messages only: the node half is already answered locally.
+    expect(search.mock.calls[0]![1]).toMatchObject({ kind: 'message' });
+  });
+
+  it('navigates a message hit to its channel and the message inside it', async () => {
+    const { user } = openWithMessages(() =>
+      Promise.resolve({
+        results: [HIT],
+        cursor: null,
+        providers: ['messages-pg'],
+        unavailable: false,
+        errors: [],
+        unsupported: [],
+      }),
+    );
+    await user.type(screen.getByTestId('search-input'), 'ammo readout');
+    await user.click(await screen.findByTestId('message-result', undefined, { timeout: 3000 }));
+
+    // `channel.id IS node.id`, so the channel id is the node ref with nothing to resolve.
+    expect(window.location.hash).toBe(`#/n/${HIT.channelId!}/m/${HIT.id}`);
+  });
+
+  it('says the message half is unavailable rather than reporting no matches', async () => {
+    const { user } = openWithMessages(() => Promise.reject(new Error('down')));
+    await user.type(screen.getByTestId('search-input'), 'ammo');
+    await waitFor(() =>
+      expect(screen.getByTestId('message-section')).toHaveTextContent('unavailable'),
+    );
+    // The node half is untouched by a server that is not answering: the query still parsed, the
+    // corpus still answered, and 'ammo' simply matches no node.
+    expect(screen.queryAllByTestId('search-result')).toHaveLength(0);
+    expect(screen.getByTestId('search-stats')).toHaveTextContent(/nodes/);
   });
 });

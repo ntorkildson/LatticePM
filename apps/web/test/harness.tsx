@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, type RenderResult } from '@testing-library/react';
 import type { ReactNode } from 'react';
+import type { Principal } from '@lattice/schema';
 import type { NodeDoc } from '@lattice/search';
 import { encodeSnapshot, LocalNodeProvider } from '@lattice/search';
 import { LatticeClient } from '@lattice/sdk';
@@ -60,6 +61,17 @@ function fillDoc(doc: Partial<NodeDoc>, index: number): NodeDoc {
   };
 }
 
+/** The signed-in principal a component test sees unless it supplies its own. */
+export const TEST_PRINCIPAL: Principal = {
+  id: fixtureId('nate'),
+  kind: 'human',
+  handle: 'nate',
+  displayName: 'Nate',
+  role: 'admin',
+  createdAt: new Date('2026-01-01T00:00:00Z'),
+  disabledAt: null,
+};
+
 export interface HarnessOptions {
   index?: LocalNodeProvider;
   context?: Partial<LatticeContextValue>;
@@ -81,10 +93,18 @@ export function renderWithLattice(ui: ReactNode, options: HarnessOptions = {}): 
     apiUrl: 'http://test.invalid',
     credential: { token: 'test', devMode: false },
     setCredential: () => undefined,
+    // Signed in, as an admin, unless a test says otherwise. Most components under test are
+    // behind the gate by construction and would otherwise have to opt in to existing.
+    session: { principal: TEST_PRINCIPAL, session: null },
+    authPhase: 'in',
+    refreshSession: () => undefined,
     connection: 'live',
     searchIndex: options.index ?? new LocalNodeProvider(),
     indexPhase: 'live',
     corpusVersion: 1,
+    // No socket in a component test, so nothing is ever delivered; the unsubscribe is real so a
+    // component's cleanup path still runs.
+    onEvent: () => () => undefined,
     indexCount: options.index?.size ?? 0,
     resyncCount: 1,
     lastResyncReason: 'initial',

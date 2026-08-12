@@ -3,8 +3,9 @@ import type { Node } from '@lattice/schema';
 import { useNode, useNodeEvents, usePrincipals } from '../../api/queries.js';
 import { usePatchNode } from '../../api/mutations.js';
 import { describeError } from '../../lib/errors.js';
-import { nodeHref, pathCrumbs, useNavigate } from '../../lib/router.js';
+import { nodeHref, pathCrumbs, useNavigate, type NodeView } from '../../lib/router.js';
 import { useToasts } from '../toast.js';
+import { ChannelPanel } from '../channel/ChannelPanel.js';
 import { StateBadge, useWorkflowIndex } from '../state.js';
 import { EdgePanel } from './EdgePanel.js';
 import { EventLog } from './EventLog.js';
@@ -19,8 +20,22 @@ import { FacetPanel } from './FacetPanel.js';
  * The state picker is built from the node's own workflow, fetched by id, never from a list in
  * this file. That is the visible consequence of D2: two nodes open side by side can offer
  * completely different state sets, and neither is special-cased.
+ *
+ * **The channel is the bottom two-thirds and it is not a tab off to one side.** A node's record
+ * and a node's conversation are the same subject, and the layout says so: what the node *is*
+ * across the top, what is being said about it below, and the panels that annotate it down the
+ * right. The details block scrolls on its own so a long objective cannot squeeze the
+ * conversation out of the pane.
  */
-export function NodePage({ nodeRef }: { nodeRef: string }): React.JSX.Element {
+export function NodePage({
+  nodeRef,
+  view,
+  highlightMessageId,
+}: {
+  nodeRef: string;
+  view: NodeView;
+  highlightMessageId: string | null;
+}): React.JSX.Element {
   const navigate = useNavigate();
   const toasts = useToasts();
   const workflows = useWorkflowIndex();
@@ -65,8 +80,8 @@ export function NodePage({ nodeRef }: { nodeRef: string }): React.JSX.Element {
   };
 
   return (
-    <article className="flex h-full min-h-0 flex-col overflow-auto" data-testid="node-page">
-      <header className="border-b border-line px-6 py-4">
+    <article className="flex h-full min-h-0 flex-col overflow-hidden" data-testid="node-page">
+      <header className="shrink-0 border-b border-line px-6 py-4">
         <Breadcrumb path={node.path} />
         <EditableTitle
           key={node.id + node.title}
@@ -93,47 +108,35 @@ export function NodePage({ nodeRef }: { nodeRef: string }): React.JSX.Element {
         </div>
       </header>
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-6 p-6 lg:grid-cols-[minmax(0,1fr)_320px]">
-        <div className="flex min-w-0 flex-col gap-6">
-          <section>
-            <SectionTitle>Objective</SectionTitle>
-            <EditableText
-              key={`${node.id}-objective`}
-              value={node.objective ?? ''}
-              placeholder="What does done look like?"
-              onCommit={(objective) => apply({ objective: objective === '' ? null : objective })}
-            />
-          </section>
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-6 overflow-hidden p-6 lg:grid-cols-[minmax(0,1fr)_320px]">
+        <div className="flex min-h-0 min-w-0 flex-col gap-4">
+          <div className="flex max-h-[38%] shrink-0 flex-col gap-4 overflow-auto pr-1">
+            <section>
+              <SectionTitle>Objective</SectionTitle>
+              <EditableText
+                key={`${node.id}-objective`}
+                value={node.objective ?? ''}
+                placeholder="What does done look like?"
+                onCommit={(objective) => apply({ objective: objective === '' ? null : objective })}
+              />
+            </section>
 
-          <section>
-            <SectionTitle>Notes</SectionTitle>
-            <EditableText
-              key={`${node.id}-body`}
-              value={node.body ?? ''}
-              placeholder="Anything longer."
-              rows={6}
-              onCommit={(body) => apply({ body: body === '' ? null : body })}
-            />
-          </section>
+            <section>
+              <SectionTitle>Notes</SectionTitle>
+              <EditableText
+                key={`${node.id}-body`}
+                value={node.body ?? ''}
+                placeholder="Anything longer."
+                rows={4}
+                onCommit={(body) => apply({ body: body === '' ? null : body })}
+              />
+            </section>
+          </div>
 
-          {/*
-            Chat lives here and is deliberately not built. The channel exists — it was created in
-            the same transaction as the node and its id is the node id — but D3 puts messages
-            outside M1, and a half-built message list would be the worst of both.
-          */}
-          <section
-            className="rounded border border-dashed border-line p-4 text-ink-faint"
-            data-testid="chat-placeholder"
-          >
-            <SectionTitle>Channel</SectionTitle>
-            <p className="mt-1 text-[12px]">
-              This node owns a channel already — `channel.id` is this node's id. Posting and reading
-              are not in Milestone 1, so the space is reserved rather than filled.
-            </p>
-          </section>
+          <ChannelPanel node={node} view={view} highlightMessageId={highlightMessageId} />
         </div>
 
-        <aside className="flex min-w-0 flex-col gap-6">
+        <aside className="flex min-w-0 flex-col gap-6 overflow-auto">
           <FacetPanel node={node} />
           <EdgePanel node={node} />
           <EventLogPanel node={node} />

@@ -228,13 +228,39 @@ curl -s http://127.0.0.1:5173/ | grep '<title>'
 # <title>Lattice</title>
 ```
 
-Open <http://127.0.0.1:5173> and click **"Continue without a token (dev mode)"** on the sign-in
-gate. (In token mode, paste the `lat_...` token there instead.)
+Open <http://127.0.0.1:5173>. On a database nobody has registered against yet, the sign-in screen
+says so and offers **"Create the first account"** — the first account claims the instance, needs no
+invite, and becomes its admin. Everybody after that registers with an invite token an admin issues
+(`POST /invites`). If the server is running with `LATTICE_AUTH_MODE=dev`, an extra
+**"Continue without signing in (dev mode)"** button appears under *Other ways in*; it is only ever
+offered when `GET /auth/status` reports `devMode: true`, so the button being absent means the
+server is not in dev mode. A `lat_...` API token goes in the same disclosure.
+
+> ### `LATTICE_CORS_ORIGINS` is required for the session cookie
+>
+> **Set `LATTICE_CORS_ORIGINS=http://127.0.0.1:5173` on the API server**, or the web client will
+> silently fall back to bearer-token behaviour and never hold a session:
+>
+> ```bash
+> export LATTICE_CORS_ORIGINS=http://127.0.0.1:5173
+> pnpm --filter @lattice/server dev
+> ```
+>
+> M2 moved sign-in to an httpOnly `lattice_session` cookie, and a cross-origin request only carries
+> a cookie when the server answers with `Access-Control-Allow-Credentials: true` **and** names the
+> exact origin in `Access-Control-Allow-Origin`. The wildcard is not allowed to do both — that is a
+> browser rule, not a Lattice one — so M2 flipped the default: `credentials: true` is sent **only**
+> when `LATTICE_CORS_ORIGINS` is an explicit allowlist. Without it the API still answers, the app
+> still loads, and sign-in appears to work right up until the next request comes back `401`. It is
+> a comma-separated list, so several origins are fine:
+> `LATTICE_CORS_ORIGINS=http://127.0.0.1:5173,http://localhost:5173`.
+>
+> Note `127.0.0.1` and `localhost` are **different origins** to a browser. Open the app at whichever
+> one you put in the list.
 
 > **How the client finds the API — this is the thing people get wrong.** There is **no Vite dev
-> proxy**. The browser calls the API cross-origin, and the server's CORS default is allow-all
-> (narrow it with `LATTICE_CORS_ORIGINS`). The env var is **`VITE_LATTICE_API`**, but it is *third*
-> in the precedence chain, which is resolved at runtime in `apps/web/src/state/config.ts`:
+> proxy**. The browser calls the API cross-origin. The env var is **`VITE_LATTICE_API`**, but it is
+> *third* in the precedence chain, which is resolved at runtime in `apps/web/src/state/config.ts`:
 >
 > 1. `?api=http://host:port` in the URL — and it is **written to `localStorage`**
 > 2. whatever was stored in `localStorage` last
@@ -349,4 +375,6 @@ pnpm db:reset
 | Web | http://127.0.0.1:5173 |
 | MCP (http transport) | `LATTICE_MCP_TRANSPORT=http` → http://127.0.0.1:4100/mcp (documented, not verified by me — I only ran stdio) |
 | Client → API env var | `VITE_LATTICE_API` (beaten by `?api=` and by `localStorage`) |
-| Skip auth | `LATTICE_AUTH_MODE=dev` on the server + the dev-mode door in the UI |
+| Session cookie cross-origin | `LATTICE_CORS_ORIGINS=http://127.0.0.1:5173` on the server — **required**, or the browser drops the cookie |
+| First account | `POST /auth/register` with no invite on an unclaimed instance → admin. The sign-in screen says so. |
+| Skip auth | `LATTICE_AUTH_MODE=dev` on the server + the dev-mode door in the UI (shown only when the server reports it) |

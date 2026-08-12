@@ -154,6 +154,9 @@ importers:
       '@lattice/search':
         specifier: workspace:*
         version: link:../../packages/search
+      '@lattice/vcs':
+        specifier: workspace:*
+        version: link:../../packages/vcs
       '@tanstack/react-query':
         specifier: ^5.101.4
         version: 5.101.4(react@19.2.8)

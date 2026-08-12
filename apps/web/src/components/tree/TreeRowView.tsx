@@ -38,6 +38,8 @@ export function TreeRowView({
   index,
   selected,
   isCurrent,
+  unread,
+  unreadBelow,
   workflows,
   renaming,
   dragging,
@@ -57,6 +59,10 @@ export function TreeRowView({
   index: number;
   selected: boolean;
   isCurrent: boolean;
+  /** Messages in this node's channel you have not read. 0 draws nothing. */
+  unread: number;
+  /** Unread strictly below this row, shown only while it is collapsed. */
+  unreadBelow: number;
   workflows: WorkflowIndex;
   renaming: boolean;
   dragging: boolean;
@@ -157,6 +163,34 @@ export function TreeRowView({
         >
           {node.title}
         </a>
+      )}
+
+      {/*
+        Unread lives beside the title rather than in the row's right-hand rollup cluster, because
+        the rollup is about the work and this is about people talking.
+
+        Two badges, never added together. The solid one is this node's own channel. The outlined
+        one is conversation somewhere below a branch you have not opened — the case that matters
+        most, since most of the tree is collapsed most of the time — and keeping them separate is
+        the same rule the digest follows: a parent's channel is only ever its own.
+      */}
+      {unread > 0 && (
+        <span
+          data-testid="row-unread"
+          title={`${unread} unread message${unread === 1 ? '' : 's'} in this node's channel`}
+          className="shrink-0 rounded-full bg-accent px-1.5 text-[10px] font-medium tabular-nums text-surface"
+        >
+          {unread > 99 ? '99+' : unread}
+        </span>
+      )}
+      {unreadBelow > 0 && (
+        <span
+          data-testid="row-unread-below"
+          title={`${unreadBelow} unread message${unreadBelow === 1 ? '' : 's'} in channels below this one`}
+          className="shrink-0 rounded-full border border-accent px-1 text-[10px] tabular-nums text-accent"
+        >
+          {unreadBelow > 99 ? '99+' : unreadBelow}
+        </span>
       )}
 
       <span className="shrink-0 truncate text-[11px] text-ink-faint">{node.kind}</span>

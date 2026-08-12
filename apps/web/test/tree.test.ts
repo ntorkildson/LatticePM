@@ -6,6 +6,7 @@ import {
   childrenOf,
   describeRollup,
   flattenTree,
+  indexUnread,
   rollupSlices,
   sortKeyBounds,
 } from '../src/lib/tree.js';
@@ -154,5 +155,45 @@ describe('sortKeyBounds', () => {
       { id: 'c', key },
     ].sort((x, y) => (x.key < y.key ? -1 : 1));
     expect(reordered.map((row) => row.id)).toEqual(['a', 'c', 'b']);
+  });
+});
+
+/**
+ * Unread, arranged for a tree that is mostly collapsed.
+ *
+ * The case that matters is the one a naive implementation gets wrong: a conversation six levels
+ * down a branch nobody has opened produces no tree row at all, so a badge keyed on the node id
+ * alone would be invisible exactly when it is most useful.
+ */
+describe('indexUnread', () => {
+  const entries = [
+    { channelId: 'hud', path: 'Game.Combat.HUD', unread: 2 },
+    { channelId: 'ui', path: 'Game.Inventory.UI', unread: 3 },
+    { channelId: 'tech', path: 'Tech', unread: 1 },
+  ];
+
+  it('keeps a node’s own unread under its id', () => {
+    const index = indexUnread(entries);
+    expect(index.own.get('hud')).toBe(2);
+    expect(index.own.get('tech')).toBe(1);
+  });
+
+  it('credits every strict ancestor, so a collapsed branch still shows there is something below', () => {
+    const index = indexUnread(entries);
+    expect(index.below.get('Game')).toBe(5);
+    expect(index.below.get('Game.Combat')).toBe(2);
+    expect(index.below.get('Game.Inventory')).toBe(3);
+  });
+
+  it('never credits a node with its own messages — a parent’s channel is only ever its own', () => {
+    const index = indexUnread(entries);
+    expect(index.below.get('Game.Combat.HUD')).toBeUndefined();
+    expect(index.below.get('Tech')).toBeUndefined();
+  });
+
+  it('ignores a channel that is caught up', () => {
+    const index = indexUnread([{ channelId: 'hud', path: 'Game.Combat.HUD', unread: 0 }]);
+    expect(index.own.size).toBe(0);
+    expect(index.below.size).toBe(0);
   });
 });

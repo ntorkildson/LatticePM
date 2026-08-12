@@ -4,6 +4,7 @@ import {
   pathSchema,
   principalRoleSchema,
   principalSchema,
+  queryFlagSchema,
   uuidSchema,
 } from './primitives.js';
 
@@ -271,9 +272,13 @@ export type RevokeInviteInput = z.infer<typeof revokeInviteInputSchema>;
  * That is not an oversight carried forward: the list is an assignee picker as much as it is an
  * admin screen, and a node assigned to someone who has since left still has to render who that
  * was. A client wanting only assignable people filters on `disabledAt`.
+ *
+ * `queryFlagSchema`, never `z.coerce.boolean()`: `Boolean('false')` is `true`, so under the
+ * original spelling `includeDisabled=false` turned the flag ON — the exact opposite of the ask,
+ * silently. Fixed in M2 phase 4 along with `includeRevoked` and `includeArchived`.
  */
 export const listPrincipalsQuerySchema = z.object({
-  includeDisabled: z.coerce.boolean().default(true),
+  includeDisabled: queryFlagSchema.default(true),
   role: principalRoleSchema.optional(),
 });
 export type ListPrincipalsQuery = z.infer<typeof listPrincipalsQuerySchema>;
@@ -344,6 +349,7 @@ export type RevokePathGrantInput = z.infer<typeof revokePathGrantInputSchema>;
 export const listPathGrantsQuerySchema = z.object({
   /** Omit for every live grant on the instance — a short list, and an admin screen wants it. */
   principalId: uuidSchema.optional(),
-  includeRevoked: z.coerce.boolean().default(false),
+  /** `queryFlagSchema`, never `z.coerce.boolean()` — see `listPrincipalsQuerySchema` above. */
+  includeRevoked: queryFlagSchema.default(false),
 });
 export type ListPathGrantsQuery = z.infer<typeof listPathGrantsQuerySchema>;

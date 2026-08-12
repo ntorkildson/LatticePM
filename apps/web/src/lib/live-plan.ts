@@ -24,6 +24,28 @@ export type Invalidation =
   | { kind: 'edges'; nodeId: string }
   | { kind: 'facets'; nodeId: string }
   | { kind: 'events'; nodeId: string }
+  /** The directory, for a role change or a new account. */
+  | { kind: 'principals' }
+  /**
+   * One channel's messages. Both the top level and every open thread under it — a reply is a
+   * page of the same channel, and the event that carries it names only the channel.
+   */
+  | { kind: 'messages'; nodeId: string }
+  | { kind: 'decisions'; nodeId: string }
+  /** Inbound references — what other channels have said *about* this node. */
+  | { kind: 'references'; nodeId: string }
+  | { kind: 'channelSettings'; nodeId: string }
+  /**
+   * Every open digest, not one.
+   *
+   * A digest is a read over a subtree, so a message posted anywhere changes the digest of every
+   * ancestor — and this planner does not know a node's ancestors, only its cached parent. At most
+   * one digest is on screen at a time, so the honest broad invalidation costs one refetch and the
+   * alternative would be a wrong narrow one.
+   */
+  | { kind: 'digests' }
+  /** The unread rollup for the whole tree. One query, so no id. */
+  | { kind: 'unread' }
   /**
    * Everything. Reserved for a move or rename, which rewrites the path of every descendant —
    * there is no smaller honest answer, because the paths in every cached row below the moved
@@ -118,6 +140,91 @@ export function planInvalidation(event: Event, parentOf: ParentLookup): Invalida
       break;
     }
 
+    /**
+     * Chat.
+     *
+     * `event.node_id` on a message event is the channel's node, and `channel.id IS node.id`, so
+     * there is no lookup to do: the id on the event is the id the message queries are keyed by.
+     */
+    case 'message.posted': {
+      if (nodeId === null) break;
+      plan.push(
+        { kind: 'messages', nodeId },
+        { kind: 'events', nodeId },
+        { kind: 'digests' },
+        // Someone else's message makes you behind; your own does not, but the server decides
+        // that (your own messages never count) and answering it here would be a second policy.
+        { kind: 'unread' },
+      );
+      break;
+    }
+
+    case 'message.edited': {
+      if (nodeId === null) break;
+      plan.push({ kind: 'messages', nodeId }, { kind: 'events', nodeId }, { kind: 'digests' });
+      // An edited message may be a Decision, and the pinned excerpt is cut from its body.
+      if (bool(payload, 'is_decision')) plan.push({ kind: 'decisions', nodeId });
+      break;
+    }
+
+    case 'message.deleted': {
+      if (nodeId === null) break;
+      plan.push(
+        { kind: 'messages', nodeId },
+        { kind: 'decisions', nodeId },
+        { kind: 'events', nodeId },
+        { kind: 'digests' },
+        { kind: 'unread' },
+      );
+      break;
+    }
+
+    case 'message.decided':
+    case 'message.undecided': {
+      if (nodeId === null) break;
+      plan.push(
+        { kind: 'decisions', nodeId },
+        { kind: 'messages', nodeId },
+        // A Decision is part of the node's brief, so the node itself reads differently now.
+        { kind: 'node', nodeId },
+        { kind: 'events', nodeId },
+      );
+      break;
+    }
+
+    /**
+     * A mention.
+     *
+     * `event.node_id` is the **target**, not the channel the message was posted in — that is the
+     * whole cross-channel attention mechanism and it means these two invalidate the referenced
+     * node's panes, not the poster's. The poster's channel already got its own `message.posted`.
+     */
+    case 'reference.created':
+    case 'reference.removed': {
+      if (nodeId === null) break;
+      plan.push({ kind: 'references', nodeId }, { kind: 'events', nodeId });
+      break;
+    }
+
+    case 'channel.digest.changed': {
+      if (nodeId === null) break;
+      plan.push(
+        { kind: 'channelSettings', nodeId },
+        { kind: 'digests' },
+        { kind: 'events', nodeId },
+      );
+      break;
+    }
+
+    /** Auth. `node_id` is null on all of these except the two grant kinds. */
+    case 'principal.registered':
+    case 'principal.role.changed':
+    case 'principal.disabled':
+    case 'principal.enabled': {
+      plan.push({ kind: 'principals' });
+      break;
+    }
+
     default: {
       // Forward compatibility: `event.kind` is text in the database precisely so plugins can add
       // kinds. An unknown kind is not an error and not a reason to reload the world; the socket
@@ -135,8 +242,7 @@ function dedupe(plan: readonly Invalidation[]): Invalidation[] {
   const seen = new Set<string>();
   const out: Invalidation[] = [];
   for (const item of plan) {
-    const key =
-      item.kind === 'roots' || item.kind === 'all' ? item.kind : `${item.kind}:${item.nodeId}`;
+    const key = 'nodeId' in item ? `${item.kind}:${item.nodeId}` : item.kind;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(item);

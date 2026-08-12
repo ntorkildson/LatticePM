@@ -39,6 +39,56 @@ describe('parseRoute', () => {
     expect(nodeHref('Game.Inventory')).toBe('#/n/Game.Inventory');
     expect(nodeHref('a b')).toBe('#/n/a%20b');
   });
+
+  /**
+   * The node views.
+   *
+   * `channel` is the default and is never written into the hash, so `#/n/Game` keeps meaning what
+   * it meant in M1 and a URL somebody bookmarked last month still reads the way they wrote it.
+   * The other two are addressable because a mention and a digest are things you send somebody.
+   */
+  it('treats a bare node ref as the channel, and does not spell that out', () => {
+    expect(parseRoute('#/n/Game')).toEqual({ name: 'node', ref: 'Game' });
+    expect(parseRoute('#/n/Game/channel')).toEqual({ name: 'node', ref: 'Game' });
+    expect(nodeHref('Game', { view: 'channel' })).toBe('#/n/Game');
+  });
+
+  it('addresses the mentions and digest views', () => {
+    expect(parseRoute('#/n/Game/mentions')).toEqual({
+      name: 'node',
+      ref: 'Game',
+      view: 'mentions',
+    });
+    expect(parseRoute('#/n/Game/digest')).toEqual({ name: 'node', ref: 'Game', view: 'digest' });
+    expect(nodeHref('Game', { view: 'mentions' })).toBe('#/n/Game/mentions');
+  });
+
+  it('addresses one message inside a channel, which is what a search hit links to', () => {
+    const id = '9f3c1f0a-0000-4000-8000-000000000000';
+    expect(parseRoute(`#/n/Game.Combat.HUD/m/${id}`)).toEqual({
+      name: 'node',
+      ref: 'Game.Combat.HUD',
+      message: id,
+    });
+    expect(nodeHref('Game.Combat.HUD', { message: id })).toBe(`#/n/Game.Combat.HUD/m/${id}`);
+  });
+
+  it('rejects a suffix it does not have, rather than silently opening the channel', () => {
+    expect(parseRoute('#/n/Game/nonsense')).toEqual({
+      name: 'not-found',
+      hash: '/n/Game/nonsense',
+    });
+  });
+
+  it('round-trips the new forms too', () => {
+    for (const hash of [
+      '#/n/Game/mentions',
+      '#/n/Game/digest',
+      '#/n/Game.Combat.HUD/m/9f3c1f0a-0000-4000-8000-000000000000',
+    ]) {
+      expect(routeToHash(parseRoute(hash))).toBe(hash);
+    }
+  });
 });
 
 describe('pathCrumbs', () => {

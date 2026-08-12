@@ -100,10 +100,27 @@ function stub(overrides: { viaAlias?: boolean; requestedPath?: string | null } =
             kind: 'human' as const,
             handle: 'dana',
             displayName: 'Dana',
+            role: 'member' as const,
             createdAt: new Date(0),
             disabledAt: null,
           },
         ]),
+    },
+    // The channel is part of the node page now. Its own behaviour is proved in
+    // `channel.test.tsx`; here it only has to exist without reaching for a network.
+    chat: {
+      messages: () => Promise.resolve({ messages: [], nextCursor: null, hasMore: false }),
+      decisions: () => Promise.resolve({ decisions: [], nextCursor: null, hasMore: false }),
+      inboundReferences: () =>
+        Promise.resolve({ references: [], nextCursor: null, hasMore: false }),
+      unread: () => Promise.resolve([]),
+      markRead: () =>
+        Promise.resolve({
+          channelId: NODE.id,
+          lastReadAt: new Date(),
+          lastReadMessageId: null,
+          unread: 0,
+        }),
     },
   } as unknown as LatticeClient;
   return { client, patch };
@@ -111,7 +128,9 @@ function stub(overrides: { viaAlias?: boolean; requestedPath?: string | null } =
 
 function render(overrides?: Parameters<typeof stub>[0]): ReturnType<typeof stub> {
   const stubbed = stub(overrides);
-  renderWithLattice(<NodePage nodeRef={NODE.path} />, { context: { client: stubbed.client } });
+  renderWithLattice(<NodePage nodeRef={NODE.path} view="channel" highlightMessageId={null} />, {
+    context: { client: stubbed.client },
+  });
   return stubbed;
 }
 
@@ -173,11 +192,13 @@ describe('NodePage', () => {
     expect(patch.mock.calls[0]![1]).toEqual({ slug: 'Icons' });
   });
 
-  it('leaves room for chat and builds none of it', async () => {
+  it('puts the node’s channel on the node’s page, keyed to the node’s own id', async () => {
     render();
-    const placeholder = await screen.findByTestId('chat-placeholder');
-    expect(placeholder).toHaveTextContent(/not in Milestone 1/i);
-    expect(screen.queryByRole('textbox', { name: /message/i })).toBeNull();
+    const channel = await screen.findByTestId('channel');
+    expect(channel).toHaveAttribute('data-node-id', NODE.id);
+    // A composer, not a placeholder: chat is built.
+    expect(await screen.findByTestId('composer-input')).toBeInTheDocument();
+    expect(screen.queryByTestId('chat-placeholder')).toBeNull();
   });
 
   it('treats a stale path as data: it says so and rewrites the URL to the canonical one', async () => {

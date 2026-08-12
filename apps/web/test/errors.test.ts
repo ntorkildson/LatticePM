@@ -22,8 +22,14 @@ describe('describeError', () => {
   it('branches on the domain code, never the status', () => {
     // Same status, different codes, different sentences.
     expect(describeError(apiError('unauthenticated'))).toContain('Not signed in');
-    expect(describeError(apiError('forbidden'))).toContain('not allowed');
+    expect(describeError(apiError('forbidden', undefined, ''))).toContain('not allowed');
     expect(describeError(apiError('not_found'))).toContain('no longer exists');
+  });
+
+  it('keeps a 403 the server took the trouble to explain', () => {
+    const denial =
+      "write denied: dana is a contractor with no path grants, so write on 'Game.Combat.HUD' is not permitted";
+    expect(describeError(apiError('forbidden', undefined, denial))).toBe(denial);
   });
 
   it('turns validStates into the list a user can act on', () => {

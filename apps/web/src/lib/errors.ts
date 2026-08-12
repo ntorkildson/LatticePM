@@ -14,7 +14,11 @@ export function describeError(error: unknown): string {
       case 'unauthenticated':
         return 'Not signed in. Add a token, or point this at a server running in dev mode.';
       case 'forbidden':
-        return 'This token is not allowed to do that.';
+        // The server's own denials name the role, the verb, and the node — "write denied: dana is
+        // a contractor with no path grants, so write on 'Game.Combat.HUD' is not permitted" — and
+        // every one of those is something the reader can act on. Replacing that with a generic
+        // sentence would be throwing away the only part of a 403 worth reading.
+        return error.message === '' ? 'You are not allowed to do that.' : error.message;
       case 'not_found':
         return 'That node no longer exists.';
       case 'conflict': {

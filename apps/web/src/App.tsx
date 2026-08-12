@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
-import { useMe, useNode } from './api/queries.js';
+import { useNode } from './api/queries.js';
 import { AuthGate } from './components/AuthGate.js';
 import { ConnectionBadge } from './components/ConnectionBadge.js';
+import { Identity } from './components/Identity.js';
 import { RegistryPage } from './components/admin/RegistryPage.js';
+import { MentionWatch } from './components/channel/MentionWatch.js';
 import { NodePage } from './components/node/NodePage.js';
 import { SearchPalette } from './components/search/SearchPalette.js';
 import { TreeView } from './components/tree/TreeView.js';
 import { useRoute } from './lib/router.js';
-import { useLattice } from './state/lattice.js';
 
 /**
  * The shell.
@@ -69,7 +70,17 @@ export function App(): React.JSX.Element {
           </div>
 
           <div className="min-h-0 overflow-hidden">
-            {route.name === 'node' && <NodePage key={route.ref} nodeRef={route.ref} />}
+            {route.name === 'node' && (
+              <NodePage
+                // Keyed on the ref alone: switching between a node's channel, its mentions and
+                // its digest must not remount the page, or the details above them would reload
+                // and every draft in the composer would be thrown away.
+                key={route.ref}
+                nodeRef={route.ref}
+                view={route.view ?? 'channel'}
+                highlightMessageId={route.message ?? null}
+              />
+            )}
             {route.name === 'admin' && <RegistryPage section={route.section} />}
             {route.name === 'tree' && <Welcome onOpenPalette={() => setPaletteOpen(true)} />}
             {route.name === 'not-found' && (
@@ -82,6 +93,9 @@ export function App(): React.JSX.Element {
       </div>
 
       {paletteOpen && <SearchPalette onClose={() => setPaletteOpen(false)} />}
+
+      {/* A `#path` mention anywhere in the tree, arriving on the one socket. */}
+      <MentionWatch currentNodeId={selected.data?.node.id ?? null} />
     </AuthGate>
   );
 }
@@ -95,9 +109,6 @@ function Header({
   includeArchived: boolean;
   onToggleArchived: () => void;
 }): React.JSX.Element {
-  const { credential } = useLattice();
-  const me = useMe();
-
   return (
     <header className="flex shrink-0 items-center gap-4 border-b border-line px-3 py-2">
       <a href="#/" className="font-semibold tracking-tight">
@@ -125,18 +136,7 @@ function Header({
 
       <ConnectionBadge />
 
-      <span className="shrink-0 text-[11px] text-ink-faint" data-testid="identity">
-        {credential.devMode ? (
-          <span
-            className="rounded bg-surface-3 px-1.5 py-0.5 text-[#f59e0b]"
-            title="This server accepts unauthenticated requests. Never outside development."
-          >
-            dev mode · {me.data?.handle ?? '…'}
-          </span>
-        ) : (
-          (me.data?.handle ?? '…')
-        )}
-      </span>
+      <Identity />
     </header>
   );
 }
