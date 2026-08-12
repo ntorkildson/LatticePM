@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { LatticeClient } from '@lattice/sdk';
-import type { Node, Workflow } from '@lattice/schema';
+import { LatticeApiError, type LatticeClient } from '@lattice/sdk';
+import type { Node, Proposal, Workflow } from '@lattice/schema';
 import { NodePage } from '../src/components/node/NodePage.js';
 import { fixtureId, renderWithLattice } from './harness.js';
 
@@ -65,6 +65,7 @@ const NODE: Node = {
   body: null,
   ext: {},
   assigneeId: null,
+  pmId: null,
   sortKey: 'm',
   facetsResolved: {},
   createdBy: null,
@@ -73,16 +74,36 @@ const NODE: Node = {
   archivedAt: null,
 };
 
-function stub(overrides: { viaAlias?: boolean; requestedPath?: string | null } = {}): {
+/** An agent, in the directory, selectable as an owner or a PM. That is the point of M3. */
+const AGENT_PM = {
+  id: fixtureId('inv-pm'),
+  kind: 'agent' as const,
+  handle: 'inv-pm',
+  displayName: 'Inventory PM',
+  role: 'member' as const,
+  createdAt: new Date(0),
+  disabledAt: null,
+};
+
+function stub(
+  overrides: {
+    viaAlias?: boolean;
+    requestedPath?: string | null;
+    node?: Partial<Node>;
+    patch?: ReturnType<typeof vi.fn>;
+    proposals?: Proposal[];
+  } = {},
+): {
   client: LatticeClient;
   patch: ReturnType<typeof vi.fn>;
 } {
-  const patch = vi.fn().mockResolvedValue({ node: NODE, eventSeqs: [1n] });
+  const node = { ...NODE, ...overrides.node };
+  const patch = overrides.patch ?? vi.fn().mockResolvedValue({ node, eventSeqs: [1n] });
   const client = {
     nodes: {
       get: () =>
         Promise.resolve({
-          node: NODE,
+          node,
           viaAlias: overrides.viaAlias ?? false,
           requestedPath: overrides.requestedPath ?? null,
         }),
@@ -104,8 +125,12 @@ function stub(overrides: { viaAlias?: boolean; requestedPath?: string | null } =
             createdAt: new Date(0),
             disabledAt: null,
           },
+          AGENT_PM,
         ]),
     },
+    // Nothing is waiting on this node in most of these tests; the panel's own behaviour is
+    // proved in `proposal-panel.test.tsx`.
+    proposals: { list: () => Promise.resolve(overrides.proposals ?? []) },
     // The channel is part of the node page now. Its own behaviour is proved in
     // `channel.test.tsx`; here it only has to exist without reaching for a network.
     chat: {
@@ -199,6 +224,116 @@ describe('NodePage', () => {
     // A composer, not a placeholder: chat is built.
     expect(await screen.findByTestId('composer-input')).toBeInTheDocument();
     expect(screen.queryByTestId('chat-placeholder')).toBeNull();
+  });
+
+  it('offers a PM beside the owner, and both accept an agent', async () => {
+    render();
+
+    const pm = (await screen.findByTestId('pm-picker')) as HTMLSelectElement;
+    const assignee = screen.getByTestId('assignee-picker') as HTMLSelectElement;
+
+    for (const picker of [pm, assignee]) {
+      await waitFor(() => expect(within(picker).getAllByRole('option').length).toBe(3));
+      const options = within(picker).getAllByRole('option');
+      expect(options.map((option) => option.textContent)).toEqual([
+        'unassigned',
+        'Dana (dana)',
+        // The kind travels in the option's own text, not only in its group: a closed select shows
+        // one line, and "who is in charge here" must not become ambiguous when it is shut.
+        'Inventory PM (inv-pm) · agent',
+      ]);
+      // Grouped, so the list reads as people first and agents after them.
+      expect(
+        [...picker.querySelectorAll('optgroup')].map((group) => group.getAttribute('label')),
+      ).toEqual(['people', 'agents']);
+    }
+  });
+
+  it('sets the PM to an agent, and asks for `pmId` rather than an assignment', async () => {
+    const user = userEvent.setup();
+    const { patch } = render();
+
+    const pm = await screen.findByTestId('pm-picker');
+    await waitFor(() => expect(within(pm).getAllByRole('option').length).toBe(3));
+    await user.selectOptions(pm, fixtureId('inv-pm'));
+
+    await waitFor(() => expect(patch).toHaveBeenCalled());
+    expect(patch.mock.calls[0]![1]).toEqual({ pmId: fixtureId('inv-pm') });
+  });
+
+  it('clears the PM back to nobody', async () => {
+    const user = userEvent.setup();
+    const { patch } = render({ node: { pmId: fixtureId('inv-pm') } });
+
+    const pm = (await screen.findByTestId('pm-picker')) as HTMLSelectElement;
+    await waitFor(() => expect(pm.value).toBe(fixtureId('inv-pm')));
+    await user.selectOptions(pm, '');
+
+    await waitFor(() => expect(patch).toHaveBeenCalled());
+    expect(patch.mock.calls[0]![1]).toEqual({ pmId: null });
+  });
+
+  it('puts a refused assignment back and shows the server’s reason, rather than looking broken', async () => {
+    const user = userEvent.setup();
+    // What a contractor without a grant gets: `assign` is a distinct verb and this is the 403.
+    const patch = vi.fn().mockRejectedValue(
+      new LatticeApiError({
+        status: 403,
+        code: 'forbidden',
+        message:
+          "assign denied: dana is a contractor with no path grants, so assign on 'Game.Inventory.IconSet' is not permitted",
+        method: 'PATCH',
+        url: '/nodes/x',
+      }),
+    );
+    render({ patch });
+
+    const pm = (await screen.findByTestId('pm-picker')) as HTMLSelectElement;
+    await waitFor(() => expect(within(pm).getAllByRole('option').length).toBe(3));
+    await user.selectOptions(pm, fixtureId('inv-pm'));
+
+    // The server's own sentence, which names the role, the verb and the node.
+    await waitFor(() => expect(screen.getByTestId('toast')).toHaveTextContent(/assign denied/));
+    // And the optimistic value is rolled back, so the picker is not asserting something the
+    // server refused.
+    await waitFor(() => expect(pm.value).toBe(''));
+  });
+
+  it('puts what an agent is waiting on above the record, and nothing there when nothing is', async () => {
+    render();
+    await screen.findByTestId('node-page');
+    // The ordinary node page is unchanged: no empty panel, no "no proposals" line.
+    await waitFor(() => expect(screen.queryByTestId('proposal-panel')).toBeNull());
+  });
+
+  it('shows a pending proposal on the node page itself', async () => {
+    render({
+      proposals: [
+        {
+          id: fixtureId('prop'),
+          nodeId: NODE.id,
+          operation: 'archiveNode',
+          params: {},
+          status: 'pending',
+          proposedBy: fixtureId('inv-pm'),
+          createdAt: new Date('2026-01-02T00:00:00Z'),
+          targetPath: NODE.path,
+          targetArchived: false,
+          decidedBy: null,
+          decidedAt: null,
+          decisionNote: null,
+          appliedAt: null,
+          result: null,
+          error: null,
+          messageId: null,
+          summary: "archive 'Game.Inventory.IconSet' and everything beneath it",
+        },
+      ],
+    });
+
+    const panel = await screen.findByTestId('proposal-panel');
+    expect(panel).toHaveTextContent("archive 'Game.Inventory.IconSet' and everything beneath it");
+    expect(within(panel).getByTestId('proposal-approve')).toBeInTheDocument();
   });
 
   it('treats a stale path as data: it says so and rewrites the URL to the canonical one', async () => {

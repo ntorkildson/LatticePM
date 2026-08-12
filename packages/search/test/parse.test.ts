@@ -350,6 +350,8 @@ describe('remaining filters', () => {
       cmp: 'eq',
       value: 'dana',
     });
+    // `pm:` is `assignee:`'s twin — same shape, different column, one parser (M3).
+    expect(ast('pm:dana')).toEqual({ op: 'field', field: 'pm', cmp: 'eq', value: 'dana' });
     expect(ast('kind:bug')).toEqual({ op: 'field', field: 'kind', cmp: 'eq', value: 'bug' });
     expect(ast('title:grid')).toEqual({
       op: 'field',
@@ -383,6 +385,7 @@ describe('remaining filters', () => {
   it('parses every `has:` target and rejects the rest', () => {
     for (const target of [
       'assignee',
+      'pm',
       'objective',
       'body',
       'children',

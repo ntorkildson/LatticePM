@@ -26,6 +26,7 @@ export function rowToDoc(row: NodeSnapshotRow): NodeDoc {
     stateCategory: row.stateCategory,
     facets: row.facets,
     assignee: row.assignee,
+    pm: row.pm,
     author: row.author,
     objective: row.objective,
     updatedAt: row.updatedAt,
@@ -43,6 +44,7 @@ export function docToRow(doc: NodeDoc): NodeSnapshotRow {
     stateCategory: doc.stateCategory,
     facets: doc.facets as Record<string, string[]>,
     assignee: doc.assignee,
+    pm: doc.pm,
     author: doc.author,
     objective: doc.objective,
     updatedAt: doc.updatedAt,
@@ -84,6 +86,7 @@ export function decodeSnapshot(
       stateCategory: columns.stateCategory[i]!,
       facets: columns.facets[i]!,
       assignee: columns.assignee[i]!,
+      pm: columns.pm[i]!,
       author: columns.author[i]!,
       objective: columns.objective[i]!,
       updatedAt: columns.updatedAt[i]!,
@@ -104,6 +107,7 @@ export function encodeSnapshot(docs: readonly NodeDoc[], version: bigint): NodeS
     stateCategory: [],
     facets: [],
     assignee: [],
+    pm: [],
     author: [],
     objective: [],
     updatedAt: [],
@@ -118,6 +122,7 @@ export function encodeSnapshot(docs: readonly NodeDoc[], version: bigint): NodeS
     columns.stateCategory.push(doc.stateCategory);
     columns.facets.push(doc.facets as Record<string, string[]>);
     columns.assignee.push(doc.assignee);
+    columns.pm.push(doc.pm);
     columns.author.push(doc.author);
     columns.objective.push(doc.objective);
     columns.updatedAt.push(doc.updatedAt);

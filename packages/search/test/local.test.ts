@@ -191,6 +191,14 @@ describe('the remaining filters', () => {
     );
   });
 
+  it('pm, the twin of assignee', () => {
+    expect(pathSet('pm:nate')).toEqual(new Set(['Game.Inventory.UI']));
+    expect(pathSet('pm:casey')).toEqual(new Set(['Game.Inventory.UI.IconSet']));
+    // Owner and PM are independent: the same node can have one, the other, or both.
+    expect(pathSet('assignee:dana pm:casey')).toEqual(new Set(['Game.Inventory.UI.IconSet']));
+    expect(pathSet('has:pm')).toEqual(new Set(['Game.Inventory.UI', 'Game.Inventory.UI.IconSet']));
+  });
+
   it('from, assignee, and kind', () => {
     expect(pathSet('from:nate')).toEqual(
       new Set(['Game.Inventory.UI', 'Tech.Pipeline.AssetImport', 'Meta.Lattice.SearchModule']),
@@ -287,6 +295,7 @@ describe('writing', () => {
           isDecision: false,
           hasThread: false,
           createdAt: NOW,
+          pm: null,
           state: 'todo',
           stateCategory: 'open',
           nodeKind: 'area',
@@ -375,6 +384,7 @@ describe('incremental updates', () => {
             stateCategory: moved.stateCategory,
             facets: {},
             assignee: null,
+            pm: null,
             author: null,
             objective: null,
             updatedAt: moved.updatedAt,
@@ -442,6 +452,7 @@ describe('incremental updates', () => {
             stateCategory: replacement.stateCategory,
             facets: {},
             assignee: null,
+            pm: null,
             author: null,
             objective: null,
             updatedAt: replacement.updatedAt,

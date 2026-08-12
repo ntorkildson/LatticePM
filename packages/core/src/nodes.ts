@@ -1,6 +1,7 @@
 import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import { channel, node, nodeKind, pathAlias, type Executor, type NodeRow } from '@lattice/db';
 import {
+  CLOSED_CATEGORIES,
   STATE_CATEGORIES,
   type CreateNodeInput,
   type GetSubtreeOptions,
@@ -25,6 +26,7 @@ import {
 } from './errors.js';
 import { appendEvent } from './events.js';
 import { repairGrantPaths } from './grants.js';
+import { requireProposal } from './proposal-gate.js';
 import {
   assertValidSlug,
   childPath,
@@ -330,6 +332,13 @@ export async function createNode(
   const parent =
     input.parent === undefined ? null : (await resolveNodeRef(exec, input.parent)).node;
   authorize(ctx, 'write', parent);
+  // Creating a node WITH an owner or a PM is two acts, and the second one is `assign`. Checked
+  // against the parent because the node does not exist yet to be checked against — which is the
+  // same subtree a grant would have to cover for the create itself, so this adds a verb rather
+  // than a place.
+  if (input.assigneeId !== undefined || input.pmId !== undefined) {
+    authorize(ctx, 'assign', parent);
+  }
 
   const slug = input.slug ?? slugFromTitle(input.title);
   assertValidSlug(slug);
@@ -378,6 +387,7 @@ export async function createNode(
         body: input.body ?? null,
         ext: input.ext ?? {},
         assigneeId: input.assigneeId ?? null,
+        pmId: input.pmId ?? null,
         sortKey,
         createdBy: ctx.principal.id,
       })
@@ -512,6 +522,25 @@ export async function moveNode(ctx: OperationContext, input: MoveNodeInput): Pro
 
   const newParentId = newParent?.id ?? null;
   await assertSiblingSlugFree(exec, newParentId, newSlug, target.id);
+
+  /**
+   * The gate (§8.5). Below the authorize and the validations, above every write: a move rewrites
+   * the address of the whole subtree and of every link anybody has pasted anywhere, and it is the
+   * canonical example the MCP server's standing instruction names.
+   *
+   * A pure reorder returns above this line and is NOT gated — changing sibling order changes no
+   * address and is trivially visible and trivially undone.
+   */
+  requireProposal(ctx, {
+    operation: 'moveNode',
+    params: {
+      node: { id: target.id },
+      newParent: newParentId === null ? null : { id: newParentId },
+      newSlug,
+      sortKey: newSortKey,
+    },
+    target,
+  });
 
   // Only the moved node gets an alias. ON CONFLICT DO NOTHING because a node that moves away and
   // back leaves an alias for a path it once again occupies; the exact-path lookup wins, so the
@@ -657,6 +686,15 @@ export async function archiveNode(
   authorize(ctx, 'write', target);
 
   const includeDescendants = input.includeDescendants ?? true;
+
+  // Archiving hides work from every default view at once, which is precisely "a human cannot
+  // cheaply tell by looking that it happened".
+  requireProposal(ctx, {
+    operation: 'archiveNode',
+    params: { node: { id: target.id }, includeDescendants },
+    target,
+  });
+
   const scope = includeDescendants
     ? sql`node.path <@ ${target.path}::ltree`
     : sql`node.id = ${target.id}::uuid`;
@@ -727,6 +765,15 @@ export async function unarchiveNode(
     }
   }
 
+  // Gated for symmetry with archive rather than for danger: restoring a subtree republishes work
+  // into everybody's views, and the pair of operations having different rules would be the kind
+  // of asymmetry nobody can remember the reason for.
+  requireProposal(ctx, {
+    operation: 'unarchiveNode',
+    params: { node: { id: target.id } },
+    target,
+  });
+
   // The timestamp is compared in SQL, never round-tripped through JavaScript: `now()` has
   // microsecond precision and a `Date` has milliseconds, so a bound parameter would be a
   // truncated value that matches nothing.
@@ -779,6 +826,27 @@ export async function setState(
 
   const toCategory = await assertStateInWorkflow(exec, target.workflowId, input.state);
   await assertTransitionAllowed(exec, target.workflowId, target.state, input.state);
+
+  /**
+   * The gate, CONDITIONALLY (§8.5).
+   *
+   * Only a transition into a terminal category is gated. Taking work off the board is the
+   * destructive half — a `done` node stops appearing in every live view and stops being counted
+   * as outstanding — and putting it back on is not, so an agent moving a task from `open` to
+   * `in_progress` proceeds directly. The category, not the literal state key, is what decides:
+   * workflow states are studio vocabulary (D2) and `approved` means nothing generic, whereas
+   * `CLOSED_CATEGORIES` is fixed by construction.
+   *
+   * This is why the gate lives in `setState` and not on the service method: `patchNode` reaches
+   * here for a `{ state: 'done' }` patch, and a gate one level up would have missed it.
+   */
+  if ((CLOSED_CATEGORIES as readonly string[]).includes(toCategory)) {
+    requireProposal(ctx, {
+      operation: 'setState',
+      params: { node: { id: target.id }, state: input.state },
+      target,
+    });
+  }
 
   const [updated] = await exec
     .update(node)

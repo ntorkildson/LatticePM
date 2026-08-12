@@ -37,9 +37,11 @@ const CAPABILITY_SYNTAX: Partial<Record<Capability, string>> = {
   'field:kind': '`kind:`',
   'field:author': '`from:`',
   'field:assignee': '`assignee:`',
+  'field:pm': '`pm:`',
   'field:class': '`is:system` / `is:user`',
   'field:date': '`before:` / `after:`',
   'has:assignee': '`has:assignee`',
+  'has:pm': '`has:pm`',
   'has:objective': '`has:objective`',
   'has:body': '`has:body`',
   'has:children': '`has:children`',
@@ -118,6 +120,8 @@ are rows a studio writes. \`state:done\` matches a workflow whose state is liter
     in:Game.Inventory is:blocked
     path:Tech.Build.** kind:bug is:open
     assignee:dana is:active
+    pm:nate is:blocked
+    has:pm -has:assignee
     inven ui
     "drop shadow"
 

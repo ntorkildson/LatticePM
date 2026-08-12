@@ -47,4 +47,15 @@ export const queryKeys = {
   unread: () => ['unread'] as const,
   /** Server-side message search, keyed by the query text the palette typed. */
   messageSearch: (q: string) => ['messageSearch', q] as const,
+
+  /**
+   * Proposals.
+   *
+   * Two reads of the same table and they are deliberately separate queries: the node page asks
+   * "what is waiting on THIS node" and the tree asks "where in the whole tree is something
+   * waiting". `['proposals']` is the shared prefix, because every proposal event invalidates both
+   * — a decision made on the node page has to take the badge off the row at the same moment.
+   */
+  proposalsForNode: (nodeId: string) => ['proposals', 'node', nodeId] as const,
+  pendingProposals: () => ['proposals', 'pending'] as const,
 };

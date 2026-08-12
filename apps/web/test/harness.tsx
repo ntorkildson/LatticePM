@@ -53,6 +53,7 @@ function fillDoc(doc: Partial<NodeDoc>, index: number): NodeDoc {
     state: doc.state ?? 'idea',
     stateCategory: doc.stateCategory ?? 'open',
     facets: doc.facets ?? {},
+    pm: doc.pm ?? null,
     assignee: doc.assignee ?? null,
     author: doc.author ?? null,
     objective: doc.objective ?? null,

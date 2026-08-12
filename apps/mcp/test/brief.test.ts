@@ -80,8 +80,13 @@ describe('node_brief', () => {
 
     // The open blocker, with the blocking node's own state and the note explaining it. The
     // resolved blocker is counted, not listed: a done blocker is not an obstacle.
+    // `edgeId` rides along because an edge has no path and `edge_delete` addresses one by id:
+    // an agent that can see a stale dependency and cannot name it has to guess.
     expect(brief.blockers).toEqual([
       {
+        edgeId: expect.stringMatching(
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+        ),
         path: 'Tech.Pipeline.AssetImport',
         title: 'AssetImport',
         state: 'active',

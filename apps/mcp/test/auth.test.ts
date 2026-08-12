@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { sql } from 'drizzle-orm';
 import { ensurePrincipal, getPrincipal, issueToken } from '@lattice/core';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { hashToken, resolvePrincipal, UnauthenticatedError } from '../src/auth.js';
+import { hashToken, resolveCaller, UnauthenticatedError } from '../src/auth.js';
 import { createMcpHarness, resultJson, type McpHarness } from './helpers/harness.js';
 import { seedStudioTree } from './helpers/fixture.js';
 
@@ -40,16 +40,23 @@ describe('authentication and authorization', () => {
     const issued = await issueToken(harness.db, {
       principalId: harness.agent.id,
       name: 'mcp',
-      scope: { prefix: 'Game.Inventory', caps: ['read', 'write'] },
+      // M3: `api_token.scope` is real and validated at mint time. The old shape here
+      // (`{ prefix, caps }`) was never read by anything; this is the same intent in the shape
+      // `tokenScopeSchema` defines.
+      scope: { paths: [{ path: 'Game.Inventory' }], actions: ['write'] },
     });
 
-    const principal = await resolvePrincipal(harness.db, {
+    const caller = await resolveCaller(harness.db, {
       ...harness.config,
       authMode: 'token',
       token: issued.token,
     });
-    expect(principal.id).toBe(harness.agent.id);
-    expect(principal.kind).toBe('agent');
+    expect(caller.principal.id).toBe(harness.agent.id);
+    expect(caller.principal.kind).toBe('agent');
+    // And the scope comes back with it. A caller that resolved the principal and dropped the
+    // scope is the failure mode this whole M3 integration exists to prevent.
+    expect(caller.scope?.paths.map((entry) => entry.path)).toEqual(['Game.Inventory']);
+    expect(caller.scope?.actions).toEqual(['write']);
 
     // The stored form is a hash and nothing else; the plaintext is not recoverable.
     expect(hashToken(issued.token)).toMatch(/^[0-9a-f]{64}$/);
@@ -57,7 +64,7 @@ describe('authentication and authorization', () => {
 
   it('refuses an unknown, revoked, or expired token', async () => {
     await expect(
-      resolvePrincipal(harness.db, { ...harness.config, authMode: 'token', token: 'lat_nope' }),
+      resolveCaller(harness.db, { ...harness.config, authMode: 'token', token: 'lat_nope' }),
     ).rejects.toThrow(UnauthenticatedError);
 
     const issued = await issueToken(harness.db, {
@@ -66,24 +73,26 @@ describe('authentication and authorization', () => {
       expiresAt: new Date(Date.now() - 1000),
     });
     await expect(
-      resolvePrincipal(harness.db, { ...harness.config, authMode: 'token', token: issued.token }),
+      resolveCaller(harness.db, { ...harness.config, authMode: 'token', token: issued.token }),
     ).rejects.toThrow(/unknown, revoked, or expired/);
   });
 
   it('refuses to start with no token at all unless dev mode is asked for explicitly', async () => {
     await expect(
-      resolvePrincipal(harness.db, { ...harness.config, authMode: 'token', token: null }),
+      resolveCaller(harness.db, { ...harness.config, authMode: 'token', token: null }),
     ).rejects.toThrow(/LATTICE_MCP_TOKEN is required/);
 
-    const dev = await resolvePrincipal(harness.db, {
+    const dev = await resolveCaller(harness.db, {
       ...harness.config,
       authMode: 'dev',
       token: null,
       devPrincipal: 'scratch-agent',
     });
-    // A dev principal is an ordinary principal: attributed, auditable, never anonymous.
-    expect(dev.handle).toBe('scratch-agent');
-    expect(dev.kind).toBe('agent');
+    // A dev principal is an ordinary principal: attributed, auditable, never anonymous. It
+    // presented no credential, so there is no scope to attenuate by — which is what null means.
+    expect(dev.principal.handle).toBe('scratch-agent');
+    expect(dev.principal.kind).toBe('agent');
+    expect(dev.scope).toBeNull();
   });
 
   it('rejects a disabled principal at the door', async () => {
@@ -93,7 +102,7 @@ describe('authentication and authorization', () => {
     );
 
     await expect(
-      resolvePrincipal(harness.db, { ...harness.config, authMode: 'token', token: issued.token }),
+      resolveCaller(harness.db, { ...harness.config, authMode: 'token', token: issued.token }),
     ).rejects.toThrow(/disabled/);
   });
 

@@ -6,6 +6,7 @@ import type {
   NodeFacet,
   NodeKind,
   Principal,
+  Proposal,
   Workflow,
 } from '@lattice/schema';
 import type { ResolvedNodeResult, SubtreeEntry } from '@lattice/sdk';
@@ -127,6 +128,41 @@ export function useNodeEvents(nodeId: string | null, limit = 25): UseQueryResult
       // The API returns ascending seq; a log reads newest first.
       return [...page.events].reverse();
     },
+  });
+}
+
+/**
+ * What an agent is waiting on, for this node.
+ *
+ * `includeSubtree: false`, against the grain of the SDK's default, for the reason in this file's
+ * neighbour: a node page answers for one node and the tree next to it answers for the branch. A
+ * proposal targeting a child shows up as a badge on the child's row, where the person deciding it
+ * can read the child's state — not as a decision offered on a page describing something else.
+ */
+export function useNodeProposals(nodeId: string | null): UseQueryResult<Proposal[]> {
+  const { client } = useLattice();
+  return useQuery({
+    queryKey: queryKeys.proposalsForNode(nodeId ?? ''),
+    enabled: nodeId !== null,
+    queryFn: () =>
+      client.proposals.list({ node: { id: nodeId! }, includeSubtree: false, status: 'pending' }),
+  });
+}
+
+/**
+ * Everything pending, anywhere, in one request.
+ *
+ * The twin of `useUnread`, and for the same reason: the tree is virtualised and a badge that cost
+ * a request per row would turn scrolling into fetching. One list, reduced by
+ * `indexPendingProposals` to two maps the row renderer reads by lookup.
+ */
+export function usePendingProposals(enabled: boolean): UseQueryResult<Proposal[]> {
+  const { client } = useLattice();
+  return useQuery({
+    queryKey: queryKeys.pendingProposals(),
+    enabled,
+    queryFn: () => client.proposals.list({ status: 'pending', limit: 200 }),
+    staleTime: 15_000,
   });
 }
 

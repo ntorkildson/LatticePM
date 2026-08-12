@@ -247,7 +247,7 @@ The bearer-token path, unchanged since M1 and still how a script or an agent aut
 ```bash
 pnpm --filter @lattice/server token -- --handle nate --name laptop
 # principal : nate (human) 7c831f35-...
-# token     : lat_iQZao45i0mURMXtI8y2776nlwxIMVNJFZuFc2M-0Kqg
+# token     : lat_…
 pnpm --filter @lattice/server dev     # default LATTICE_AUTH_MODE=token
 ```
 

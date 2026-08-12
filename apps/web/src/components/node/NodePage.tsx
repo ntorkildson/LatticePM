@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { Node } from '@lattice/schema';
+import type { Node, Principal } from '@lattice/schema';
 import { useNode, useNodeEvents, usePrincipals } from '../../api/queries.js';
 import { usePatchNode } from '../../api/mutations.js';
 import { describeError } from '../../lib/errors.js';
@@ -10,6 +10,7 @@ import { StateBadge, useWorkflowIndex } from '../state.js';
 import { EdgePanel } from './EdgePanel.js';
 import { EventLog } from './EventLog.js';
 import { FacetPanel } from './FacetPanel.js';
+import { ProposalPanel } from './ProposalPanel.js';
 
 /**
  * The node page.
@@ -101,7 +102,20 @@ export function NodePage({
           <Field label="workflow">
             <span className="text-ink-dim">{workflow?.label ?? '…'}</span>
           </Field>
-          <AssigneePicker node={node} onPick={(assigneeId) => apply({ assigneeId })} />
+          <PrincipalPicker
+            label="assignee"
+            testId="assignee-picker"
+            ariaLabel="Assignee"
+            value={node.assigneeId}
+            onPick={(assigneeId) => apply({ assigneeId })}
+          />
+          <PrincipalPicker
+            label="pm"
+            testId="pm-picker"
+            ariaLabel="PM"
+            value={node.pmId}
+            onPick={(pmId) => apply({ pmId })}
+          />
           <Field label="id">
             <code className="text-[11px] text-ink-faint">{node.id}</code>
           </Field>
@@ -110,6 +124,13 @@ export function NodePage({
 
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-6 overflow-hidden p-6 lg:grid-cols-[minmax(0,1fr)_320px]">
         <div className="flex min-h-0 min-w-0 flex-col gap-4">
+          {/*
+            Above the record and above the conversation, because it is the one thing on this page
+            that is waiting on the reader. It renders nothing at all when nothing is pending, so
+            the ordinary node page is unchanged.
+          */}
+          <ProposalPanel node={node} />
+
           <div className="flex max-h-[38%] shrink-0 flex-col gap-4 overflow-auto pr-1">
             <section>
               <SectionTitle>Objective</SectionTitle>
@@ -291,33 +312,75 @@ function SlugEditor({
   );
 }
 
-function AssigneePicker({
-  node,
+/**
+ * Assignment, for both of the fields that carry it.
+ *
+ * The owner (`assigneeId`, whose column keeps its M1 name) and the PM (`pmId`, added in 0006) are
+ * the same shape of question — which principal — so they are the same control twice rather than
+ * two that drift apart.
+ *
+ * **Agents are first-class here, and are labelled as such.** Both columns take a principal of any
+ * `kind`; an agent being the PM in charge of a branch is what M3 is for. The options are grouped
+ * by kind so the list reads as "people, then agents", and every non-human option also carries its
+ * kind in its own text — because a `<select>` shows only the chosen option when it is closed, and
+ * a group heading nobody can see while the picker is shut would not distinguish anything.
+ *
+ * **Setting either field needs the `assign` verb**, which a contractor holds only inside a grant.
+ * There is no way to know that from here — reading grants is itself an `admin` call — so the
+ * control is offered, the write is optimistic, and a 403 rolls the value back and shows the
+ * server's sentence, which names the role, the verb and the node.
+ */
+function PrincipalPicker({
+  label,
+  testId,
+  ariaLabel,
+  value,
   onPick,
 }: {
-  node: Node;
-  onPick: (assigneeId: string | null) => void;
+  label: string;
+  testId: string;
+  ariaLabel: string;
+  value: string | null;
+  onPick: (principalId: string | null) => void;
 }): React.JSX.Element {
   const principals = usePrincipals();
-  const assignable = (principals.data ?? []).filter(
-    (principal) => principal.disabledAt === null || principal.id === node.assigneeId,
+  // A disabled account stays in the list while it still holds the field, so the picker never
+  // silently reads as "unassigned" for a node that is in fact assigned to somebody who left.
+  const selectable = (principals.data ?? []).filter(
+    (principal) => principal.disabledAt === null || principal.id === value,
   );
 
+  const groups: { kind: Principal['kind']; heading: string; members: Principal[] }[] = [
+    { kind: 'human', heading: 'people', members: [] },
+    { kind: 'agent', heading: 'agents', members: [] },
+    { kind: 'service', heading: 'services', members: [] },
+  ];
+  for (const principal of selectable) {
+    groups.find((group) => group.kind === principal.kind)?.members.push(principal);
+  }
+
   return (
-    <Field label="assignee">
+    <Field label={label}>
       <select
-        data-testid="assignee-picker"
-        aria-label="Assignee"
+        data-testid={testId}
+        aria-label={ariaLabel}
         className="rounded border border-line bg-surface-2 px-1.5 py-0.5"
-        value={node.assigneeId ?? ''}
+        value={value ?? ''}
         onChange={(event) => onPick(event.target.value === '' ? null : event.target.value)}
       >
         <option value="">unassigned</option>
-        {assignable.map((principal) => (
-          <option key={principal.id} value={principal.id}>
-            {principal.displayName} ({principal.handle})
-          </option>
-        ))}
+        {groups
+          .filter((group) => group.members.length > 0)
+          .map((group) => (
+            <optgroup key={group.kind} label={group.heading}>
+              {group.members.map((principal) => (
+                <option key={principal.id} value={principal.id}>
+                  {principal.displayName} ({principal.handle})
+                  {principal.kind === 'human' ? '' : ` · ${principal.kind}`}
+                </option>
+              ))}
+            </optgroup>
+          ))}
       </select>
     </Field>
   );

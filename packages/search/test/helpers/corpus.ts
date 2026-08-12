@@ -17,6 +17,7 @@ export interface DocOverrides {
   stateCategory?: StateCategory;
   facets?: Record<string, string[]>;
   assignee?: string | null;
+  pm?: string | null;
   author?: string | null;
   objective?: string | null;
   body?: string | null;
@@ -45,6 +46,7 @@ export function makeDoc(overrides: DocOverrides): NodeDoc {
     stateCategory: overrides.stateCategory ?? 'open',
     facets: overrides.facets ?? {},
     assignee: overrides.assignee ?? null,
+    pm: overrides.pm ?? null,
     author: overrides.author ?? null,
     objective: overrides.objective ?? null,
     body: overrides.body ?? null,
@@ -79,6 +81,7 @@ export function studioCorpus(): NodeDoc[] {
       stateCategory: 'active',
       facets: { system: ['ui'], milestone: ['vertical-slice'] },
       assignee: 'dana',
+      pm: 'nate',
       author: 'nate',
       objective: 'Grid inventory with drag-drop and controller nav.',
       updatedAt: daysAgo(1),
@@ -91,6 +94,7 @@ export function studioCorpus(): NodeDoc[] {
       stateCategory: 'active',
       facets: { discipline: ['art'], system: ['ui'] },
       assignee: 'dana',
+      pm: 'casey',
       updatedAt: daysAgo(3),
     }),
     makeDoc({

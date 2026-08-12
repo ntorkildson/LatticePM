@@ -3,10 +3,31 @@ import { parseQuery } from '@lattice/search';
 import {
   describeUnsupported,
   segmentQuery,
+  SYNTAX_HELP,
   usesFacetFilter,
   wantsArchived,
 } from '../src/lib/query-help.js';
 import { highlightSpans } from '../src/lib/highlight.js';
+
+/**
+ * The cheat sheet is hand-maintained and the grammar is not, which is exactly how a help table
+ * comes to advertise a filter that no longer parses. Every line is fed to the real parser.
+ */
+describe('SYNTAX_HELP', () => {
+  it('offers only forms the parser actually accepts', () => {
+    for (const row of SYNTAX_HELP) {
+      const { errors } = parseQuery(row.form);
+      expect(errors, `${row.form} does not parse`).toEqual([]);
+    }
+  });
+
+  it('documents the PM filter the parser gained in M3, both forms of it', () => {
+    const forms = SYNTAX_HELP.map((row) => row.form).join(' ');
+    expect(forms).toContain('pm:');
+    expect(SYNTAX_HELP.map((row) => row.meaning).join(' ')).toContain('has:pm');
+    expect(parseQuery('pm:inv-pm has:pm').errors).toEqual([]);
+  });
+});
 
 describe('segmentQuery', () => {
   it('leaves clean input as one run', () => {

@@ -1,5 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
-import type { Node } from '@lattice/schema';
+import type { Node, Proposal } from '@lattice/schema';
 import type { ResolvedNodeResult, SubtreeEntry } from '@lattice/sdk';
 
 /**
@@ -76,6 +76,25 @@ export function insertCachedChild(
     next.sort((a, b) => (a.node.sortKey < b.node.sortKey ? -1 : 1));
     return next;
   });
+}
+
+/** Both proposal lists — the node page's and the tree's — captured for rollback. */
+export function snapshotProposalCaches(queryClient: QueryClient): CacheSnapshot {
+  return [...queryClient.getQueriesData({ queryKey: ['proposals'] })];
+}
+
+/**
+ * Drop a decided proposal from every pending list it is in.
+ *
+ * The optimistic half of approving or rejecting. Both lists are `status: 'pending'` reads, so a
+ * decision of any kind removes the row from both: the panel closes and the tree badge drops in
+ * the same frame, and the socket's `proposal.approved` / `proposal.applied` refetches the truth a
+ * moment later.
+ */
+export function removeCachedProposal(queryClient: QueryClient, proposalId: string): void {
+  queryClient.setQueriesData<Proposal[]>({ queryKey: ['proposals'] }, (proposals) =>
+    proposals?.filter((proposal) => proposal.id !== proposalId),
+  );
 }
 
 /** Bump a parent's `childCount` so its expand chevron appears the moment a child is added. */

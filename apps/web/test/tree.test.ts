@@ -39,6 +39,7 @@ function entry(
       body: null,
       ext: {},
       assigneeId: null,
+      pmId: null,
       sortKey: options.sortKey ?? 'm',
       facetsResolved: {},
       createdBy: null,

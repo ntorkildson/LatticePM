@@ -30,8 +30,8 @@ export function registerEdgeRoutes(router: Router): void {
       errors: [400, 401, 403, 404, 409],
       idempotent: true,
     },
-    async ({ body, principal, deps }) => {
-      const created = await deps.service.createEdge(principal, body);
+    async ({ body, caller, deps }) => {
+      const created = await deps.service.createEdge(caller, body);
       return {
         status: 201,
         body: { edge: encodeEdge(created.edge), eventSeq: created.eventSeq.toString() },
@@ -55,8 +55,8 @@ export function registerEdgeRoutes(router: Router): void {
       errors: [400, 401, 403, 404],
       idempotent: true,
     },
-    async ({ params, principal, deps }) => {
-      const deleted = await deps.service.deleteEdge(principal, params.id);
+    async ({ params, caller, deps }) => {
+      const deleted = await deps.service.deleteEdge(caller, params.id);
       return { body: { eventSeq: deleted.eventSeq.toString() } };
     },
   );

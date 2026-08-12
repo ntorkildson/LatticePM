@@ -178,9 +178,9 @@ export function registerAuthRoutes(router: Router): void {
       ],
       errors: [401],
     },
-    async ({ principal, session }) => ({
+    async ({ caller, session }) => ({
       body: {
-        principal: encodePrincipal(principal),
+        principal: encodePrincipal(caller.principal),
         session: session === null ? null : encodeSession(session),
       },
     }),
@@ -205,8 +205,8 @@ export function registerAuthRoutes(router: Router): void {
       ],
       errors: [400, 401, 403],
     },
-    async ({ body, principal, session, request, deps }) => {
-      const result = await deps.service.logout(principal, body, session?.id ?? null);
+    async ({ body, caller, session, request, deps }) => {
+      const result = await deps.service.logout(caller, body, session?.id ?? null);
       return {
         body: result,
         cookies: [
@@ -230,8 +230,8 @@ export function registerAuthRoutes(router: Router): void {
       ],
       errors: [401, 403],
     },
-    async ({ principal, session, deps }) => {
-      const sessions = await deps.service.listSessions(principal);
+    async ({ caller, session, deps }) => {
+      const sessions = await deps.service.listSessions(caller);
       return {
         body: { sessions: sessions.map(encodeSession), currentSessionId: session?.id ?? null },
       };
@@ -258,8 +258,8 @@ export function registerAuthRoutes(router: Router): void {
       errors: [400, 401, 403, 404],
       idempotent: true,
     },
-    async ({ params, principal, deps }) => ({
-      body: await deps.service.revokeSession(principal, params.id),
+    async ({ params, caller, deps }) => ({
+      body: await deps.service.revokeSession(caller, params.id),
     }),
   );
 
@@ -282,8 +282,8 @@ export function registerAuthRoutes(router: Router): void {
       ],
       errors: [400, 401, 403],
     },
-    async ({ body, principal, session, deps }) => ({
-      body: await deps.service.changePassword(principal, body, session?.id ?? null),
+    async ({ body, caller, session, deps }) => ({
+      body: await deps.service.changePassword(caller, body, session?.id ?? null),
     }),
   );
 
@@ -327,8 +327,8 @@ export function registerAuthRoutes(router: Router): void {
        */
       idempotent: false,
     },
-    async ({ body, principal, deps }) => {
-      const created = await deps.service.createInvite(principal, body);
+    async ({ body, caller, deps }) => {
+      const created = await deps.service.createInvite(caller, body);
       return {
         status: 201,
         body: {
@@ -353,8 +353,8 @@ export function registerAuthRoutes(router: Router): void {
       responses: [{ status: 200, schema: inviteListWireSchema, description: 'Matching invites.' }],
       errors: [400, 401, 403],
     },
-    async ({ query, principal, deps }) => {
-      const invites = await deps.service.listInvites(principal, query);
+    async ({ query, caller, deps }) => {
+      const invites = await deps.service.listInvites(caller, query);
       return { body: { invites: invites.map(encodeInvite) } };
     },
   );
@@ -375,8 +375,8 @@ export function registerAuthRoutes(router: Router): void {
       errors: [400, 401, 403, 404],
       idempotent: true,
     },
-    async ({ body, principal, deps }) => {
-      const revoked = await deps.service.revokeInvite(principal, body);
+    async ({ body, caller, deps }) => {
+      const revoked = await deps.service.revokeInvite(caller, body);
       return { body: { eventSeq: revoked.eventSeq.toString() } };
     },
   );
@@ -401,8 +401,8 @@ export function registerAuthRoutes(router: Router): void {
       errors: [400, 401, 403, 404],
       idempotent: true,
     },
-    async ({ body, principal, deps }) => {
-      const changed = await deps.service.setPrincipalRole(principal, body);
+    async ({ body, caller, deps }) => {
+      const changed = await deps.service.setPrincipalRole(caller, body);
       return { body: encodePrincipal(changed.principal) };
     },
   );
@@ -423,8 +423,8 @@ export function registerAuthRoutes(router: Router): void {
       errors: [400, 401, 403, 404],
       idempotent: true,
     },
-    async ({ body, principal, deps }) => {
-      const changed = await deps.service.setPrincipalDisabled(principal, body);
+    async ({ body, caller, deps }) => {
+      const changed = await deps.service.setPrincipalDisabled(caller, body);
       return { body: encodePrincipal(changed.principal) };
     },
   );
@@ -447,8 +447,8 @@ export function registerAuthRoutes(router: Router): void {
       errors: [400, 401, 403, 404],
       idempotent: true,
     },
-    async ({ body, principal, deps }) => {
-      const created = await deps.service.createPathGrant(principal, body);
+    async ({ body, caller, deps }) => {
+      const created = await deps.service.createPathGrant(caller, body);
       return { status: 201, body: encodePathGrant(created.grant) };
     },
   );
@@ -466,8 +466,8 @@ export function registerAuthRoutes(router: Router): void {
       responses: [{ status: 200, schema: pathGrantListWireSchema, description: 'The grants.' }],
       errors: [400, 401, 403],
     },
-    async ({ query, principal, deps }) => {
-      const grants = await deps.service.listPathGrants(principal, query);
+    async ({ query, caller, deps }) => {
+      const grants = await deps.service.listPathGrants(caller, query);
       return { body: { grants: grants.map(encodePathGrant) } };
     },
   );
@@ -488,8 +488,8 @@ export function registerAuthRoutes(router: Router): void {
       errors: [400, 401, 403, 404],
       idempotent: true,
     },
-    async ({ body, principal, deps }) => {
-      const revoked = await deps.service.revokePathGrant(principal, body);
+    async ({ body, caller, deps }) => {
+      const revoked = await deps.service.revokePathGrant(caller, body);
       return { body: { eventSeq: revoked.eventSeq.toString() } };
     },
   );

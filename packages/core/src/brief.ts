@@ -52,7 +52,10 @@ export interface BriefNodeRef {
 export interface BriefChild extends BriefNodeRef {
   state: string;
   category: StateCategory;
+  /** The owner's handle. Handles, not ids: a brief is read by people and by agents writing prose. */
   assignee: string | null;
+  /** The PM's handle. */
+  pm: string | null;
   childCount: number;
 }
 
@@ -92,7 +95,16 @@ export interface BriefDecision {
 export interface NodeBrief {
   node: Node;
   state: BriefState;
+  /** The owner. */
   assignee: Principal | null;
+  /**
+   * The PM: who is driving this node, as against who owns it (migration 0006 G2).
+   *
+   * A whole `Principal` rather than a handle, matching `assignee` — a brief's two assignment
+   * fields should be the same shape, and a client rendering an avatar for one needs the same
+   * fields for the other. Either may be an agent; nothing here asks.
+   */
+  pm: Principal | null;
   parent: BriefNodeRef | null;
   /** True when the caller reached this node through a stale path (§7.3). */
   viaAlias: boolean;
@@ -242,26 +254,23 @@ export async function getNodeBrief(
     workflow: stateRow?.workflowKey ?? target.workflowId,
   };
 
-  // --- assignee ------------------------------------------------------------
-  let assignee: Principal | null = null;
-  if (target.assigneeId !== null) {
-    const [row] = await exec
-      .select()
-      .from(principal)
-      .where(eq(principal.id, target.assigneeId))
-      .limit(1);
-    if (row) {
-      assignee = {
-        id: row.id,
-        kind: row.kind,
-        handle: row.handle,
-        displayName: row.displayName,
-        role: row.role,
-        createdAt: row.createdAt,
-        disabledAt: row.disabledAt,
-      };
-    }
-  }
+  // --- assignee and pm -----------------------------------------------------
+  const loadPrincipal = async (id: string | null): Promise<Principal | null> => {
+    if (id === null) return null;
+    const [row] = await exec.select().from(principal).where(eq(principal.id, id)).limit(1);
+    if (!row) return null;
+    return {
+      id: row.id,
+      kind: row.kind,
+      handle: row.handle,
+      displayName: row.displayName,
+      role: row.role,
+      createdAt: row.createdAt,
+      disabledAt: row.disabledAt,
+    };
+  };
+  const assignee = await loadPrincipal(target.assigneeId);
+  const pm = await loadPrincipal(target.pmId);
 
   // --- parent --------------------------------------------------------------
   let parent: BriefNodeRef | null = null;
@@ -312,6 +321,7 @@ export async function getNodeBrief(
     state: string;
     state_category: string;
     assignee: string | null;
+    pm: string | null;
     child_count: string | number;
   }>(sql`
     SELECT n.id,
@@ -320,11 +330,13 @@ export async function getNodeBrief(
            n.state,
            n.state_category,
            p.handle AS assignee,
+           pm.handle AS pm,
            (SELECT count(*) FROM node c WHERE c.parent_id = n.id AND ${
              includeArchived ? sql`true` : sql`c.archived_at IS NULL`
            }) AS child_count
       FROM node n
-      LEFT JOIN principal p ON p.id = n.assignee_id
+      LEFT JOIN principal p  ON p.id = n.assignee_id
+      LEFT JOIN principal pm ON pm.id = n.pm_id
      WHERE n.parent_id = ${target.id}::uuid
        AND ${archivedFilter}
      ORDER BY CASE n.state_category
@@ -341,6 +353,7 @@ export async function getNodeBrief(
     state: row.state,
     category: isStateCategory(row.state_category) ? row.state_category : 'open',
     assignee: row.assignee,
+    pm: row.pm,
     childCount: Number(row.child_count),
   }));
   notable.sort((a, b) => NOTABLE_ORDER[a.category] - NOTABLE_ORDER[b.category]);
@@ -513,6 +526,7 @@ export async function getNodeBrief(
     node: target,
     state,
     assignee,
+    pm,
     parent,
     viaAlias: resolved.viaAlias,
     requestedPath: resolved.requestedPath,

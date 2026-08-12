@@ -2,8 +2,9 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { connect } from '@lattice/db';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { resolvePrincipal, UnauthenticatedError } from './auth.js';
+import { resolveCaller, UnauthenticatedError } from './auth.js';
 import { loadConfig } from './config.js';
+import { describeScope } from './format.js';
 import { createMcpServer } from './server.js';
 
 /**
@@ -27,9 +28,9 @@ async function main(): Promise<void> {
     statementTimeoutMs: config.statementTimeoutMs,
   });
 
-  let principal;
+  let caller;
   try {
-    principal = await resolvePrincipal(db, config);
+    caller = await resolveCaller(db, config);
   } catch (error) {
     await close();
     if (error instanceof UnauthenticatedError) {
@@ -39,12 +40,17 @@ async function main(): Promise<void> {
     throw error;
   }
 
+  const { principal, scope } = caller;
+  // The scope is announced at startup because a token that reaches less than its operator
+  // expected is otherwise a silent failure: every write comes back forbidden and nothing on
+  // stderr says why.
   process.stderr.write(
-    `[lattice-mcp] acting as ${principal.kind} '${principal.handle}' (${principal.displayName})\n`,
+    `[lattice-mcp] acting as ${principal.kind} '${principal.handle}' ` +
+      `(${principal.displayName}), ${describeScope(scope)}\n`,
   );
 
   if (config.transport === 'stdio') {
-    const { server } = createMcpServer({ db, principal, config });
+    const { server } = createMcpServer({ db, caller, config });
     const transport = new StdioServerTransport();
     await server.connect(transport);
     process.stderr.write('[lattice-mcp] listening on stdio\n');
@@ -63,7 +69,7 @@ async function main(): Promise<void> {
   // table to keep, nothing to expire, and no state for two concurrent clients to share. The
   // server object is cheap — it is tool registration over an already-built service.
   const http = createServer((req, res) => {
-    void handleHttpRequest(req, res, () => createMcpServer({ db, principal, config }).server);
+    void handleHttpRequest(req, res, () => createMcpServer({ db, caller, config }).server);
   });
 
   http.listen(config.port, config.host, () => {
@@ -117,10 +123,10 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
 
 export { createMcpServer, type CreateMcpServerOptions, type LatticeMcpServer } from './server.js';
 export { loadConfig, type McpConfig } from './config.js';
-export { resolvePrincipal, hashToken, UnauthenticatedError } from './auth.js';
+export { resolveCaller, hashToken, UnauthenticatedError } from './auth.js';
 export type { QueryParser, SearchEngine } from './search/seam.js';
 export { createSearchEngine, ServiceNodeProvider } from './search/engine.js';
-export type { McpDeps } from './deps.js';
+export type { McpDeps, PrincipalIdentity } from './deps.js';
 
 /** `pnpm --filter @lattice/mcp start`. Guarded so importing this module never opens a pool. */
 if (process.argv[1] !== undefined && import.meta.url === `file://${process.argv[1]}`) {

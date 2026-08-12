@@ -34,6 +34,7 @@ function fakeNode(path: string): Node {
     body: null,
     ext: {},
     assigneeId: null,
+    pmId: null,
     sortKey: 'a0',
     facetsResolved: {},
     createdBy: null,

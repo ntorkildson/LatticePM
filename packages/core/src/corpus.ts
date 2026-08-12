@@ -58,12 +58,14 @@ const NODE_DOC_SELECT = sql`
          n.state_category                                  AS "stateCategory",
          coalesce(facets.facets, '{}'::jsonb)              AS facets,
          assignee.handle                                   AS assignee,
+         pm.handle                                         AS pm,
          author.handle                                     AS author,
          n.objective                                       AS objective,
          (extract(epoch FROM n.updated_at) * 1000)::bigint AS "updatedAt",
          (n.archived_at IS NOT NULL)                       AS archived
     FROM node n
     LEFT JOIN principal assignee ON assignee.id = n.assignee_id
+    LEFT JOIN principal pm       ON pm.id = n.pm_id
     LEFT JOIN principal author   ON author.id = n.created_by
     LEFT JOIN (
       SELECT grouped.node_id, jsonb_object_agg(grouped.key, grouped.values) AS facets
@@ -84,6 +86,7 @@ interface DocRow {
   stateCategory: NodeDoc['stateCategory'];
   facets: Record<string, string[]> | null;
   assignee: string | null;
+  pm: string | null;
   author: string | null;
   objective: string | null;
   updatedAt: number;
@@ -101,6 +104,7 @@ function toDoc(row: DocRow): NodeDoc {
     stateCategory: row.stateCategory,
     facets: row.facets ?? {},
     assignee: row.assignee,
+    pm: row.pm,
     author: row.author,
     objective: row.objective,
     updatedAt: Number(row.updatedAt),

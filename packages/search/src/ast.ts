@@ -33,6 +33,7 @@ export type FieldName =
   | 'kind'
   | 'author'
   | 'assignee'
+  | 'pm'
   | 'class'
   | 'date'
   | 'has';
@@ -132,6 +133,7 @@ const FIELD_SYNTAX: Partial<Record<FieldName, string>> = {
   kind: 'kind',
   author: 'from',
   assignee: 'assignee',
+  pm: 'pm',
   has: 'has',
   class: 'is',
 };

@@ -37,6 +37,15 @@ export const apiErrorCodeSchema = z.enum([
   'cycle',
   'invalid_state',
   'invalid_transition',
+  /**
+   * An agent asked for a destructive operation; a proposal was created instead (§8.5).
+   *
+   * Not a failure the caller should retry. `details.proposal` carries the persisted proposal, so
+   * an agent can report "I have asked for this and it is waiting on a human" rather than "the
+   * call errored". Mapped to 202 by the HTTP adapter is the wrong shape — the write did not
+   * happen — so it maps to a 4xx with this code and the proposal in the envelope.
+   */
+  'proposal_required',
   'unauthenticated',
   'rate_limited',
   'internal',
@@ -67,6 +76,10 @@ export type ApiError = z.infer<typeof apiErrorSchema>;
  * `state` and `slug` are accepted here even though they have dedicated operations, because a
  * client editing a node form should not have to fan a single save out into three calls. The
  * service applies them in one transaction and emits the same events the dedicated calls do.
+ *
+ * NOT every field in one patch costs the same permission. `assigneeId` and `pmId` are authorized
+ * as `assign`, everything else here as `write`, and a patch that touches both needs both. See
+ * `packages/core/src/patch.ts`.
  */
 export const patchNodeInputSchema = z
   .object({
@@ -75,7 +88,10 @@ export const patchNodeInputSchema = z
     objective: z.string().max(2000).nullable().optional(),
     body: z.string().nullable().optional(),
     state: stateKeySchema.optional(),
+    /** The owner. `assign`, not `write`. */
     assigneeId: uuidSchema.nullable().optional(),
+    /** The PM. `assign`, not `write`. */
+    pmId: uuidSchema.nullable().optional(),
     progress: z.number().int().min(0).max(100).nullable().optional(),
     ext: z.record(z.unknown()).optional(),
   })

@@ -224,6 +224,35 @@ describe('planInvalidation, chat', () => {
     }
   });
 
+  it('refreshes both proposal lists on every step of a proposal’s life', () => {
+    for (const kind of [
+      'proposal.created',
+      'proposal.approved',
+      'proposal.rejected',
+      'proposal.withdrawn',
+      'proposal.applied',
+      'proposal.failed',
+    ]) {
+      expect(planInvalidation(event(kind, { proposal_id: 'x' }), unknownParent)).toEqual([
+        { kind: 'proposals' },
+        { kind: 'events', nodeId: 'n1' },
+      ]);
+    }
+  });
+
+  it('leaves what an approval APPLIED to the underlying event, which arrived first', () => {
+    // `proposal.applied` says whose idea it was; `node.archived` says what happened, and it is
+    // emitted in the same transaction a moment earlier. Re-deriving the second from the first
+    // would be a copy of `archiveNode`'s knowledge that could not be right for a plugin's
+    // operation anyway.
+    const plan = planInvalidation(
+      event('proposal.applied', { operation: 'archiveNode' }),
+      () => null,
+    );
+    expect(plan).not.toContainEqual({ kind: 'roots' });
+    expect(plan).not.toContainEqual({ kind: 'node', nodeId: 'n1' });
+  });
+
   it('dedupes the id-less kinds too, rather than invalidating digests three times', () => {
     const plan = planInvalidation(
       event('message.posted', { message_id: 'm' }),

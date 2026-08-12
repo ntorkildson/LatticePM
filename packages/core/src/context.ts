@@ -1,7 +1,46 @@
 import type { Executor } from '@lattice/db';
-import type { Node, Principal } from '@lattice/schema';
+import type { Node, Principal, TokenScope } from '@lattice/schema';
 import type { NodeRow } from '@lattice/db';
 import { assertAuthorized, type Action, type Authorizer } from './authorize.js';
+
+/**
+ * Who is asking, and with what credential.
+ *
+ * `Principal` answers the first half and has since M1. `Caller` adds the second: the token scope
+ * the presented credential carried, which attenuates what that principal may do (§7.5, M3 #1).
+ *
+ * THE SCOPE IS NOT A FIELD ON `Principal`, deliberately. A `Principal` is a domain object that
+ * `GET /principals` serialises verbatim, so stashing a per-request scope on it would put one
+ * caller's credential into every other caller's directory listing. It is also not a property of
+ * the person — the same principal presenting a different token has a different scope — so a
+ * transient field would be a lie about what a `Principal` is.
+ */
+export interface Caller {
+  readonly principal: Principal;
+  /** `null` means no attenuation: the credential reaches exactly as far as its principal does. */
+  readonly scope: TokenScope | null;
+}
+
+/**
+ * What every service method takes.
+ *
+ * A union rather than a required `Caller`, so that every call site that passes a bare `Principal`
+ * — every test, the dev-mode principal, a session-authenticated request, an unscoped bearer
+ * token — keeps working unchanged and keeps meaning what it always meant: no attenuation. A
+ * transport that has a scope passes a `Caller`; one that does not passes the principal, as
+ * before.
+ */
+export type Actor = Principal | Caller;
+
+/** Normalise either form. A bare `Principal` is a caller whose credential adds no scope. */
+export function toCaller(actor: Actor): Caller {
+  return 'principal' in actor ? actor : { principal: actor, scope: null };
+}
+
+/** The principal behind either form, for callers that only need to know who is asking. */
+export function actorPrincipal(actor: Actor): Principal {
+  return 'principal' in actor ? actor.principal : actor;
+}
 
 /**
  * What every operation needs: something to run queries against, who is asking, and the policy
@@ -45,6 +84,7 @@ export function rowToNode(row: NodeRow): Node {
     body: row.body,
     ext: row.ext,
     assigneeId: row.assigneeId,
+    pmId: row.pmId,
     sortKey: row.sortKey,
     facetsResolved: row.facetsResolved,
     createdBy: row.createdBy,

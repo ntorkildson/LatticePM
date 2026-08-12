@@ -1,5 +1,4 @@
-import type { LatticeService } from '@lattice/core';
-import type { Principal } from '@lattice/schema';
+import type { Actor, LatticeService } from '@lattice/core';
 import {
   LocalNodeProvider,
   SearchService,
@@ -33,9 +32,11 @@ import type { SearchEngine } from './seam.js';
  * is not, the fix is already written and tested elsewhere: `SnapshotSync` plus the delta stream
  * that `apps/server/src/search/corpus.ts` serves. Do not answer it with a SQL query instead.
  *
- * ON AUTHORISATION: the read goes through `service.readNodeCorpus(principal)`, which calls
+ * ON AUTHORISATION: the read goes through `service.readNodeCorpus(caller)`, which calls
  * `authorize()` like every other read. That is what makes `search` refuse a principal disabled
- * mid-session, rather than being the one tool that answers from memory.
+ * mid-session, rather than being the one tool that answers from memory. It takes an `Actor` — the
+ * server passes the `Caller` its token produced — so the corpus this provider indexes is read
+ * under the same credential every other tool call is made with.
  */
 export class ServiceNodeProvider implements SearchProvider {
   readonly id: string;
@@ -53,7 +54,7 @@ export class ServiceNodeProvider implements SearchProvider {
 
   constructor(
     private readonly service: LatticeService,
-    private readonly principal: Principal,
+    private readonly caller: Actor,
     options: { id?: string } = {},
   ) {
     this.id = options.id ?? 'nodes-local';
@@ -87,7 +88,7 @@ export class ServiceNodeProvider implements SearchProvider {
    * as "no matches".
    */
   async refresh(): Promise<bigint> {
-    const corpus = await this.service.readNodeCorpus(this.principal);
+    const corpus = await this.service.readNodeCorpus(this.caller);
     await this.inner.index(corpus.docs);
     return corpus.version;
   }
@@ -111,8 +112,8 @@ function readOnly(): Error {
  * messages exist yet" and "nothing matched" the same answer. Adding it later changes this
  * function and nothing else.
  */
-export function createSearchEngine(service: LatticeService, principal: Principal): SearchEngine {
-  const provider = new ServiceNodeProvider(service, principal);
+export function createSearchEngine(service: LatticeService, caller: Actor): SearchEngine {
+  const provider = new ServiceNodeProvider(service, caller);
   const search = new SearchService([provider]);
   return {
     providers: [provider],

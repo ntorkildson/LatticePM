@@ -1,5 +1,14 @@
-import type { NodeBrief, BriefEvent } from '@lattice/core';
-import type { Event, Node, StateCategory, StateRollup, SubtreeNode } from '@lattice/schema';
+import { messageText, type NodeBrief, type BriefEvent } from '@lattice/core';
+import type {
+  Event,
+  Message,
+  Node,
+  Proposal,
+  StateCategory,
+  StateRollup,
+  SubtreeNode,
+  TokenScope,
+} from '@lattice/schema';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
 /**
@@ -153,6 +162,7 @@ export function encodeNode(node: Node): Record<string, unknown> {
     ...(node.objective === null ? {} : { objective: node.objective }),
     ...(node.body === null ? {} : { body: node.body }),
     ...(node.assigneeId === null ? {} : { assigneeId: node.assigneeId }),
+    ...(node.pmId === null ? {} : { pmId: node.pmId }),
     ...(node.parentId === null ? {} : { parentId: node.parentId }),
     ext: node.ext,
     createdAt: iso(node.createdAt),
@@ -233,6 +243,22 @@ const CATEGORY_ORDER: readonly StateCategory[] = ['blocked', 'active', 'open', '
  *
  * A message DIGEST is still not here. Descendant activity is opt-in per node and unbounded, and
  * folding it into the one call an agent makes to orient is how a brief stops being cheap.
+ *
+ * THE `pm` IS RENDERED, and that was this phase's call to make (M3 G2 added the column and left
+ * the formatter alone on purpose). It earns its place on the same test every other field here
+ * passes: a handle is four tokens, it is present on a minority of nodes so it costs nothing on
+ * the rest, and it answers a question an agent otherwise burns a turn on. "Who do I ask about
+ * this" and "who owns the work" are different questions with different answers, and an agent that
+ * cannot see the second one either guesses or asks the assignee, who may not be driving it.
+ *
+ * The same handle rides on each notable child, for the same reason and at the same price. It is
+ * NOT on `tree`'s outline: that line is emitted once per node in a fifty-node subtree, most of
+ * them have no PM, and a second `@handle` per line is where a compact outline stops being one.
+ *
+ * `blockers` and `blocking` carry their `edgeId`. `edge_delete` takes an edge id and nothing else
+ * — an id is what an edge is addressed by, since an edge has no path — so without it here the
+ * only way an agent could remove a stale dependency would be to guess. Blockers are a short list
+ * by construction, so this is a handful of uuids on the briefs that have any.
  */
 export function encodeBrief(brief: NodeBrief): Record<string, unknown> {
   const node = brief.node;
@@ -249,11 +275,13 @@ export function encodeBrief(brief: NodeBrief): Record<string, unknown> {
       state: child.state,
       category: child.category,
       ...(child.assignee === null ? {} : { assignee: child.assignee }),
+      ...(child.pm === null ? {} : { pm: child.pm }),
       ...(child.childCount > 0 ? { children: child.childCount } : {}),
     }));
   }
 
   const edge = (entry: NodeBrief['blockers'][number]): Record<string, unknown> => ({
+    edgeId: entry.edgeId,
     path: entry.path,
     title: entry.title,
     state: entry.state,
@@ -281,6 +309,15 @@ export function encodeBrief(brief: NodeBrief): Record<string, unknown> {
             handle: brief.assignee.handle,
             name: brief.assignee.displayName,
             kind: brief.assignee.kind,
+          },
+        }),
+    ...(brief.pm === null
+      ? {}
+      : {
+          pm: {
+            handle: brief.pm.handle,
+            name: brief.pm.displayName,
+            kind: brief.pm.kind,
           },
         }),
     ...(brief.parent === null ? {} : { parent: brief.parent.path }),
@@ -312,6 +349,108 @@ export function encodeBrief(brief: NodeBrief): Record<string, unknown> {
         : {}),
     },
     ...(brief.cursor === null ? {} : { cursor: seq(brief.cursor) }),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Token scope
+// ---------------------------------------------------------------------------
+
+/**
+ * A token scope as one line of English.
+ *
+ * Used on stderr at startup and inside `whoami`, from one definition, because those two are the
+ * only places anybody finds out what a credential reaches — and two wordings of the same fact is
+ * how an operator ends up believing the wrong one.
+ */
+export function describeScope(scope: TokenScope | null): string {
+  if (scope === null) return 'unscoped token (this credential reaches as far as its principal)';
+  const paths = scope.paths.map((entry) => entry.path).join(', ');
+  const verbs =
+    scope.actions === undefined ? 'every verb its principal holds' : scope.actions.join(', ');
+  return `token scoped to ${paths} for ${verbs} (reads are never scoped)`;
+}
+
+/** The same scope as data, for a tool result. `null` renders as the string `unscoped`. */
+export function encodeScope(scope: TokenScope | null): unknown {
+  if (scope === null) return 'unscoped';
+  return {
+    paths: scope.paths.map((entry) => entry.path),
+    ...(scope.actions === undefined ? {} : { actions: scope.actions }),
+    note: 'Reads are never attenuated by a scope. Writes outside these subtrees are refused, and so is any write over the whole tree (creating a root, editing the registry).',
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Messages
+// ---------------------------------------------------------------------------
+
+/**
+ * One message, flattened.
+ *
+ * `text` rather than `body`: a body is a block array whose shape belongs to whatever composes and
+ * renders it, and an agent reading a channel wants the sentence. `messageText` is `packages/core`'s
+ * own flattener — the twin of `jsonb_block_text()` — so what an agent reads here is exactly what
+ * search indexed, rather than a third opinion about which keys carry text.
+ *
+ * The id is present because every write in the chat surface addresses a message by it: replying,
+ * paging a thread, quoting a Decision.
+ */
+export function encodeMessage(message: Message, author: string | null): Record<string, unknown> {
+  return {
+    id: message.id,
+    at: iso(message.createdAt),
+    ...(author === null ? { authorId: message.authorId } : { author }),
+    ...(message.class === 'user' ? {} : { class: message.class }),
+    ...(message.threadTs === null ? {} : { replyTo: message.threadTs }),
+    text: messageText(message.body),
+    ...(message.isDecision ? { decision: true } : {}),
+    ...(message.decisionNote === null ? {} : { decisionNote: message.decisionNote }),
+    ...(message.supersededBy === null ? {} : { supersededBy: message.supersededBy }),
+    ...(message.editedAt === null ? {} : { editedAt: iso(message.editedAt) }),
+    ...(message.deletedAt === null ? {} : { deleted: iso(message.deletedAt) }),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Proposals
+// ---------------------------------------------------------------------------
+
+/**
+ * A proposal, compact enough to list.
+ *
+ * `summary` is the field that matters and it is derived in `packages/core`, never stored and
+ * never restated here: "archive Game.Inventory.UI and 3 descendants" is the sentence a human read
+ * in the channel, and an agent reporting on its own request should be quoting that rather than
+ * re-rendering `params` into a second wording of it.
+ *
+ * `params` is omitted from the list form and present on `proposal_get`. A list answers "what is
+ * outstanding"; the detail answers "what exactly did I ask for".
+ */
+export function encodeProposal(
+  proposal: Proposal,
+  handles: ReadonlyMap<string, string>,
+  options: { params?: boolean } = {},
+): Record<string, unknown> {
+  return {
+    id: proposal.id,
+    status: proposal.status,
+    operation: proposal.operation,
+    summary: proposal.summary,
+    target: proposal.targetPath,
+    ...(proposal.targetArchived ? { targetArchived: true } : {}),
+    proposedBy: handles.get(proposal.proposedBy) ?? proposal.proposedBy,
+    createdAt: iso(proposal.createdAt),
+    ...(options.params === true ? { params: proposal.params } : {}),
+    ...(proposal.decidedBy === null
+      ? {}
+      : { decidedBy: handles.get(proposal.decidedBy) ?? proposal.decidedBy }),
+    ...(proposal.decidedAt === null ? {} : { decidedAt: iso(proposal.decidedAt) }),
+    ...(proposal.decisionNote === null ? {} : { decisionNote: proposal.decisionNote }),
+    ...(proposal.appliedAt === null ? {} : { appliedAt: iso(proposal.appliedAt) }),
+    ...(proposal.result === null ? {} : { result: proposal.result }),
+    ...(proposal.error === null ? {} : { error: proposal.error }),
+    ...(proposal.messageId === null ? {} : { announcedAs: proposal.messageId }),
   };
 }
 

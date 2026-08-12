@@ -39,6 +39,7 @@ const HUD: Node = {
   body: null,
   ext: {},
   assigneeId: null,
+  pmId: null,
   sortKey: 'm',
   facetsResolved: {},
   createdBy: null,

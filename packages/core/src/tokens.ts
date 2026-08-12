@@ -1,8 +1,11 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { and, eq, gt, isNull, or, sql } from 'drizzle-orm';
-import { apiToken, type Executor } from '@lattice/db';
+import { and, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
+import { apiToken, node as nodeTable, type Executor } from '@lattice/db';
 import { getPrincipal } from './principals.js';
-import type { Principal } from '@lattice/schema';
+import { resolveNodeRef } from './nodes.js';
+import { ValidationError } from './errors.js';
+import { issueTokenScopeInputSchema, parseTokenScope } from '@lattice/schema';
+import type { IssueTokenScopeInput, Principal, TokenScope } from '@lattice/schema';
 
 /**
  * Scoped API tokens: minting, revoking, and turning one back into a principal.
@@ -48,17 +51,63 @@ export interface IssuedToken {
   id: string;
   principalId: string;
   prefix: string;
+  /** The resolved scope, or null for an unscoped token. No secret; safe to display and store. */
+  scope: TokenScope | null;
 }
 
 export interface IssueTokenInput {
   principalId: string;
   name: string;
   expiresAt?: Date;
-  scope?: Record<string, unknown>;
+  /**
+   * Narrow this credential to a set of subtrees, and optionally to a set of verbs.
+   *
+   * Subtrees are named by `NodeRef` and are resolved to `(nodeId, path)` pairs here, so a path
+   * that names no node is a `ValidationError` at mint time rather than a scope entry that
+   * silently matches nothing. Omit for an unscoped token, which is what every token minted
+   * before M3 is.
+   */
+  scope?: IssueTokenScopeInput;
+}
+
+/**
+ * Resolve a requested scope into the stored form.
+ *
+ * NOTHING HERE CHECKS THE ISSUER'S OWN AUTHORITY, and that is correct rather than an oversight.
+ * A scope only ever attenuates (see `tokenScopeSchema`), so minting a token scoped to a subtree
+ * the issuer cannot write to produces a *less* capable credential, not a more capable one: its
+ * holder still has to pass their own principal's policy for every action. There is therefore
+ * nothing to escalate by scoping widely, and refusing it would mean an admin could not pre-scope
+ * a token for a subtree somebody else owns — a real thing to want, with no security content.
+ *
+ * What IS enforced: every named subtree has to exist. A scope pointing at nothing would be a
+ * token that can do nothing, which is a revoked token spelled as a live one.
+ */
+export async function resolveTokenScope(
+  exec: Executor,
+  input: IssueTokenScopeInput,
+): Promise<TokenScope> {
+  const parsed = issueTokenScopeInputSchema.parse(input);
+  const paths: TokenScope['paths'] = [];
+  const seen = new Set<string>();
+
+  for (const ref of parsed.paths) {
+    const target = (await resolveNodeRef(exec, ref)).node;
+    if (seen.has(target.id)) continue;
+    seen.add(target.id);
+    paths.push({ nodeId: target.id, path: target.path });
+  }
+
+  if (paths.length === 0) {
+    throw new ValidationError('a token scope must name at least one subtree', { scope: parsed });
+  }
+
+  return parsed.actions === undefined ? { paths } : { paths, actions: parsed.actions };
 }
 
 export async function issueToken(exec: Executor, input: IssueTokenInput): Promise<IssuedToken> {
   const token = `${TOKEN_PREFIX}${randomBytes(32).toString('base64url')}`;
+  const scope = input.scope === undefined ? undefined : await resolveTokenScope(exec, input.scope);
   const [row] = await exec
     .insert(apiToken)
     .values({
@@ -67,12 +116,18 @@ export async function issueToken(exec: Executor, input: IssueTokenInput): Promis
       tokenHash: hashToken(token),
       prefix: token.slice(0, PREFIX_DISPLAY_LENGTH),
       ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
-      ...(input.scope === undefined ? {} : { scope: input.scope }),
+      ...(scope === undefined ? {} : { scope }),
     })
     .returning({ id: apiToken.id, prefix: apiToken.prefix });
   if (!row) throw new Error('api token insert returned no row');
 
-  return { token, id: row.id, principalId: input.principalId, prefix: row.prefix };
+  return {
+    token,
+    id: row.id,
+    principalId: input.principalId,
+    prefix: row.prefix,
+    scope: scope ?? null,
+  };
 }
 
 export async function revokeToken(exec: Executor, id: string): Promise<boolean> {
@@ -93,7 +148,17 @@ export async function revokeToken(exec: Executor, id: string): Promise<boolean> 
 export type TokenRejection = 'unknown' | 'disabled';
 
 export type TokenVerification =
-  | { ok: true; principal: Principal }
+  /**
+   * `scope` is the token's attenuation, already resolved against the tree as it is right now, and
+   * `null` when the token is unscoped. A transport turns this into a `Caller`:
+   *
+   *     const caller: Caller = { principal: result.principal, scope: result.scope };
+   *
+   * and passes that where it used to pass the principal. Passing the bare principal still works
+   * and still means "no attenuation" — which is exactly what it would be dropping, so a transport
+   * that authenticates with tokens must pass the `Caller`.
+   */
+  | { ok: true; principal: Principal; scope: TokenScope | null }
   | { ok: false; reason: 'unknown' }
   | { ok: false; reason: 'disabled'; principal: Principal };
 
@@ -126,7 +191,12 @@ export function hashesMatch(presentedHash: string, storedHash: string): boolean 
 export async function verifyToken(exec: Executor, token: string): Promise<TokenVerification> {
   const presentedHash = hashToken(token);
   const [row] = await exec
-    .select({ id: apiToken.id, principalId: apiToken.principalId, tokenHash: apiToken.tokenHash })
+    .select({
+      id: apiToken.id,
+      principalId: apiToken.principalId,
+      tokenHash: apiToken.tokenHash,
+      scope: apiToken.scope,
+    })
     .from(apiToken)
     .where(
       and(
@@ -153,5 +223,71 @@ export async function verifyToken(exec: Executor, token: string): Promise<TokenV
   // A disabled principal is refused at the door as well as by `authorize`, so a revoked
   // contractor's agent cannot even reach a handler. `authorize` is still the seam that decides.
   if (principal.disabledAt !== null) return { ok: false, reason: 'disabled', principal };
-  return { ok: true, principal };
+
+  let scope: TokenScope | null;
+  try {
+    scope = await liveScope(exec, row.scope);
+  } catch {
+    // A scope that will not parse is a corrupt credential, and the only safe reading of it is
+    // "no". Degrading to `null` here would turn a malformed row into an unscoped token — a
+    // corruption that widens access, which is the one outcome this whole feature exists to make
+    // impossible. The rejection is `unknown` for the reason the type's comment gives: a failure
+    // that distinguishes its causes tells the presenter which tokens exist.
+    return { ok: false, reason: 'unknown' };
+  }
+
+  return { ok: true, principal, scope };
 }
+
+/**
+ * Turn a stored scope into the one that applies right now.
+ *
+ * The stored `path` is a mint-time record; the live path is whatever the node is at today. This
+ * re-derives every entry from its `nodeId`, which is why a subtree move needs no repair pass over
+ * `api_token` the way `path_grant` needs `repairGrantPaths` — a token's scope is materialised
+ * once per authentication, in an async function that is already querying, rather than once per
+ * `authorize()` call in a synchronous one.
+ *
+ * An entry whose node no longer exists is DROPPED, which narrows the scope; if that empties it,
+ * the token is scoped to nothing and every non-read action is refused. Failing closed is the only
+ * acceptable direction for a filter whose entire job is to subtract.
+ */
+async function liveScope(
+  exec: Executor,
+  stored: Record<string, unknown>,
+): Promise<TokenScope | null> {
+  const scope = parseTokenScope(stored);
+  if (scope === null) return null;
+
+  const ids = scope.paths.map((entry) => entry.nodeId);
+  const rows = await exec
+    .select({ id: nodeTable.id, path: nodeTable.path })
+    .from(nodeTable)
+    .where(inArray(nodeTable.id, ids));
+  const live = new Map(rows.map((r) => [r.id, r.path]));
+
+  const paths = scope.paths.flatMap((entry) => {
+    const path = live.get(entry.nodeId);
+    return path === undefined ? [] : [{ nodeId: entry.nodeId, path }];
+  });
+
+  // `tokenScopeSchema` requires at least one path, so an emptied scope cannot be expressed in
+  // that type. It is spelled here as a scope over a path nothing can be at or below, which is the
+  // honest reading of "every subtree this token named has been deleted".
+  if (paths.length === 0) {
+    return scope.actions === undefined
+      ? { paths: [{ nodeId: ids[0]!, path: DELETED_SCOPE_PATH }] }
+      : { paths: [{ nodeId: ids[0]!, path: DELETED_SCOPE_PATH }], actions: scope.actions };
+  }
+
+  return scope.actions === undefined ? { paths } : { paths, actions: scope.actions };
+}
+
+/**
+ * The path a scope collapses to when every node it named is gone.
+ *
+ * Not a valid slug — `node.slug` may not contain a space — so no node's path can ever be at or
+ * below it, and the containment check in `scopedAuthorizer` refuses everything without needing a
+ * special case.
+ */
+const DELETED_SCOPE_PATH = '<deleted scope>';

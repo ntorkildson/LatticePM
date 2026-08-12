@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  nodeRefSchema,
   pathSchema,
   principalSchema,
   stateCategorySchema,
@@ -35,6 +36,8 @@ import {
   type OutboundReference,
 } from './message.js';
 import { cursorPageFields } from './page.js';
+import { proposalSchema, type Proposal } from './proposal.js';
+import { apiTokenSchema, issueTokenScopeInputSchema, type ApiToken } from './token.js';
 import { nodeDeltaSchema } from './search.js';
 import { nodeSchema, stateRollupSchema, type Node } from './node.js';
 import { facetVocabularyEntrySchema, nodeKindSchema } from './registry.js';
@@ -618,6 +621,151 @@ export const registeredPrincipalWireSchema = z.object({
   eventSeq: seqStringSchema,
 });
 export type RegisteredPrincipalWire = z.infer<typeof registeredPrincipalWireSchema>;
+
+// ---------------------------------------------------------------------------
+// API tokens
+// ---------------------------------------------------------------------------
+// One shape carries a secret and it is the response to a mint, exactly as with invites. Every
+// other shape here is `ApiToken`, which has no field a secret could live in.
+
+export const apiTokenWireSchema = apiTokenSchema.extend({
+  createdAt: isoTimestampSchema,
+  lastUsedAt: isoTimestampSchema.nullable(),
+  expiresAt: isoTimestampSchema.nullable(),
+  revokedAt: isoTimestampSchema.nullable(),
+});
+export type ApiTokenWire = z.infer<typeof apiTokenWireSchema>;
+
+export function encodeApiToken(token: ApiToken): ApiTokenWire {
+  return {
+    ...token,
+    createdAt: encodeDate(token.createdAt),
+    lastUsedAt: token.lastUsedAt === null ? null : encodeDate(token.lastUsedAt),
+    expiresAt: token.expiresAt === null ? null : encodeDate(token.expiresAt),
+    revokedAt: token.revokedAt === null ? null : encodeDate(token.revokedAt),
+  };
+}
+
+export function decodeApiToken(wire: ApiTokenWire): ApiToken {
+  return {
+    ...wire,
+    createdAt: decodeDate(wire.createdAt),
+    lastUsedAt: wire.lastUsedAt === null ? null : decodeDate(wire.lastUsedAt),
+    expiresAt: wire.expiresAt === null ? null : decodeDate(wire.expiresAt),
+    revokedAt: wire.revokedAt === null ? null : decodeDate(wire.revokedAt),
+  };
+}
+
+/**
+ * A node reference in a JSON body, in the plainest form a caller can write it.
+ *
+ * `nodeRefSchema` is `{ id }` or `{ path }` — unambiguous, and tiresome to type in a scope that
+ * is mostly a list of paths. A BARE STRING is accepted here and discriminated by exactly the
+ * rule `nodeRefFromParam` uses on a URL segment: a UUID contains hyphens and no dots, a path is
+ * dot-separated and its segments may not begin with a hyphen, and no string is both. So
+ * `["Game.Audio", { id: "9f3c…" }]` is one list of two refs.
+ *
+ * The parsed output is a plain `NodeRef` either way, so nothing downstream learns that the
+ * shorthand exists.
+ */
+const nodeRefArgSchema = z.union([
+  nodeRefSchema,
+  z
+    .string()
+    .min(1)
+    .transform((value, ctx) => {
+      if (uuidSchema.safeParse(value).success) return { id: value };
+      const path = pathSchema.safeParse(value);
+      if (path.success) return { path: path.data };
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `'${value}' is neither a UUID nor a valid dot path`,
+      });
+      return z.NEVER;
+    }),
+]);
+
+/**
+ * `POST /tokens`.
+ *
+ * `principalId` defaults to the caller; naming somebody else is an `admin` action, which is the
+ * one authority question minting asks. `scope` names subtrees by `NodeRef` — a uuid, a dot path,
+ * or the bare string form above — and each is resolved to a `(nodeId, path)` pair at mint time,
+ * so a path that names no node is refused here rather than becoming a scope entry that silently
+ * matches nothing.
+ */
+export const issueTokenRequestSchema = z.object({
+  name: z.string().min(1).max(200),
+  principalId: uuidSchema.optional(),
+  expiresAt: isoTimestampSchema.optional(),
+  scope: issueTokenScopeInputSchema.extend({ paths: z.array(nodeRefArgSchema).min(1) }).optional(),
+});
+export type IssueTokenRequest = z.infer<typeof issueTokenRequestSchema>;
+
+/**
+ * The only response in this API that carries an API token secret, and there is no second way to
+ * read it: `apiTokenSchema` has no plaintext field, so no list or get could ever grow one.
+ *
+ * This is also why `POST /tokens` is NOT marked `idempotent` — see the note on the route.
+ */
+export const issuedTokenWireSchema = z.object({
+  apiToken: apiTokenWireSchema,
+  /** Shown once. Nothing recovers it afterwards; only its sha256 is stored. */
+  token: z.string().min(1),
+});
+export type IssuedTokenWire = z.infer<typeof issuedTokenWireSchema>;
+
+export const apiTokenListWireSchema = z.object({ tokens: z.array(apiTokenWireSchema) });
+export type ApiTokenListWire = z.infer<typeof apiTokenListWireSchema>;
+
+export const revokedTokenWireSchema = z.object({ revoked: z.boolean() });
+export type RevokedTokenWire = z.infer<typeof revokedTokenWireSchema>;
+
+// ---------------------------------------------------------------------------
+// Proposals
+// ---------------------------------------------------------------------------
+
+export const proposalWireSchema = proposalSchema.extend({
+  createdAt: isoTimestampSchema,
+  decidedAt: isoTimestampSchema.nullable(),
+  appliedAt: isoTimestampSchema.nullable(),
+});
+export type ProposalWire = z.infer<typeof proposalWireSchema>;
+
+export function encodeProposal(proposal: Proposal): ProposalWire {
+  return {
+    ...proposal,
+    createdAt: encodeDate(proposal.createdAt),
+    decidedAt: proposal.decidedAt === null ? null : encodeDate(proposal.decidedAt),
+    appliedAt: proposal.appliedAt === null ? null : encodeDate(proposal.appliedAt),
+  };
+}
+
+export function decodeProposal(wire: ProposalWire): Proposal {
+  return {
+    ...wire,
+    createdAt: decodeDate(wire.createdAt),
+    decidedAt: wire.decidedAt === null ? null : decodeDate(wire.decidedAt),
+    appliedAt: wire.appliedAt === null ? null : decodeDate(wire.appliedAt),
+  };
+}
+
+export const proposalListWireSchema = z.object({ proposals: z.array(proposalWireSchema) });
+export type ProposalListWire = z.infer<typeof proposalListWireSchema>;
+
+/**
+ * A decision and what it emitted.
+ *
+ * `eventSeqs` is plural because approving is two events — `proposal.approved`, then
+ * `proposal.applied` — plus whatever the underlying operation emitted in between. A single
+ * `eventSeq` would have to choose one of them, and a client resuming from the feed needs the
+ * highest, not the first.
+ */
+export const decidedProposalWireSchema = z.object({
+  proposal: proposalWireSchema,
+  eventSeqs: z.array(seqStringSchema),
+});
+export type DecidedProposalWire = z.infer<typeof decidedProposalWireSchema>;
 
 // ---------------------------------------------------------------------------
 // Chat
