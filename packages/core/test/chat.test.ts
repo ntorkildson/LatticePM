@@ -442,6 +442,60 @@ describe('#path references', () => {
     expect(edited.eventSeqs).toHaveLength(1);
   });
 
+  /**
+   * A mention that survives an edit, and a mention whose message is deleted, both change what the
+   * REFERENCED node shows — and neither emits a reference event, by design. So the ids have to
+   * ride on the message event itself, whose `node_id` is the source channel. Without them a
+   * reader with the mentioned node's Mentions view open sees the old text, or a mention whose
+   * sentence has been deleted, until something unrelated makes them refetch.
+   */
+  it('names the mentioned nodes on the edit and delete events, since neither emits a reference event', async () => {
+    const t = await tree();
+    const posted = await h.service.postMessage(h.nate, {
+      channel: { id: t.hud },
+      body: text('blocked on #Game.Inventory'),
+    });
+
+    await h.service.editMessage(h.nate, {
+      id: posted.message.id,
+      body: text('still blocked on #Game.Inventory, sorry'),
+    });
+
+    const afterEdit = await h.service.listEvents(h.nate, { nodeId: t.hud });
+    expect(afterEdit.find((e) => e.kind === 'message.edited')?.payload).toMatchObject({
+      is_decision: false,
+      reference_targets: [t.inventory],
+    });
+
+    // And the flag that says an edit changed a pinned Decision's excerpt.
+    await h.service.decideMessage(h.nate, { id: posted.message.id });
+    await h.service.editMessage(h.nate, {
+      id: posted.message.id,
+      body: text('settled: #Game.Inventory owns it'),
+    });
+    const afterDecidedEdit = await h.service.listEvents(h.nate, { nodeId: t.hud });
+    const edits = afterDecidedEdit.filter((e) => e.kind === 'message.edited');
+    // By sequence, so this reads the SECOND edit whichever way the list is ordered.
+    const latestEdit = edits.reduce((a, b) => (a.seq > b.seq ? a : b));
+    expect(latestEdit.payload).toMatchObject({ is_decision: true });
+
+    await h.service.deleteMessage(h.nate, { id: posted.message.id });
+    const afterDelete = await h.service.listEvents(h.nate, { nodeId: t.hud });
+    expect(afterDelete.find((e) => e.kind === 'message.deleted')?.payload).toMatchObject({
+      reference_targets: [t.inventory],
+    });
+
+    // The rows themselves survive the soft delete — `deleted_at` is the filter, and the read
+    // applies it — which is why there is no `reference.removed` to carry the news instead.
+    const rows = await h.db.execute<{ count: string }>(
+      sql`SELECT count(*) AS count FROM message_reference WHERE message_id = ${posted.message.id}::uuid`,
+    );
+    expect(Number(rows.rows[0]!.count)).toBe(1);
+    expect(
+      (await h.service.listInboundReferences(h.nate, { id: t.inventory }, {})).references,
+    ).toHaveLength(0);
+  });
+
   it('survives a move of the target, because a reference stores the node id', async () => {
     const t = await tree();
     const posted = await h.service.postMessage(h.nate, {

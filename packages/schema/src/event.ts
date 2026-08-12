@@ -122,6 +122,24 @@ export const messageEditedPayloadSchema = z.object({
   excerpt: eventExcerptSchema,
   /** References are recomputed on every edit; this is the resulting count. */
   reference_count: z.number().int().min(0),
+  /**
+   * Whether the edited message is a pinned Decision.
+   *
+   * A Decision's pinned excerpt is cut from its body, so editing one changes what the Decisions
+   * strip and the node's brief say — and a client with no way to tell either refetches the
+   * decision list on every edit in a busy channel or, as `apps/web` did before this field
+   * existed, reads a key the server never sent and refetches on none of them.
+   */
+  is_decision: z.boolean(),
+  /**
+   * The nodes this message mentions AFTER the edit.
+   *
+   * A target that was added gets its own `reference.created` and a target that was dropped gets
+   * `reference.removed`, but a target that is still mentioned emits nothing on purpose — the
+   * reference did not appear or disappear. Its *text* did, and that text is what the referenced
+   * node's Mentions view renders, so those ids have to travel on the edit itself.
+   */
+  reference_targets: z.array(uuidSchema),
 });
 export type MessageEditedPayload = z.infer<typeof messageEditedPayloadSchema>;
 
@@ -134,6 +152,16 @@ export const messageDeletedPayloadSchema = z.object({
   deleted_by: uuidSchema,
   /** True when the deleted message was a pinned decision, which is worth surfacing loudly. */
   was_decision: z.boolean(),
+  /**
+   * The nodes this message mentioned.
+   *
+   * A delete emits no `reference.removed` — the rows survive, because `deleted_at` is what every
+   * read filters on and destroying the linkage would be a hard delete with extra steps. But the
+   * mention DOES stop being visible on the node it named, and the only event that says so is this
+   * one, whose `node_id` is the source channel. Without these ids a reader with the referenced
+   * node's Mentions view open keeps seeing a mention whose sentence has been deleted.
+   */
+  reference_targets: z.array(uuidSchema),
 });
 export type MessageDeletedPayload = z.infer<typeof messageDeletedPayloadSchema>;
 

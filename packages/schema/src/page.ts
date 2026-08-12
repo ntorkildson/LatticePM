@@ -140,6 +140,14 @@ export function decodePageCursor(cursor: string): PagePosition {
   const id = decoded.slice(separator + 1);
   if (Number.isNaN(at.getTime())) throw new Error('page cursor has an unreadable timestamp');
   if (id === '') throw new Error('page cursor has an empty tiebreak');
+  // The tiebreak is a row id, and every caller interpolates it into SQL as `::uuid`. Without
+  // this check a hand-edited cursor reaches Postgres as `'notauuid'::uuid`, which raises 22P02 —
+  // a SQLSTATE nothing maps, so the client gets a 500 for what this function's own contract says
+  // is a 400. Validating the shape here keeps that promise in the one place that defines it.
+  if (!UUID_PATTERN.test(id)) throw new Error('page cursor tiebreak is not a row id');
 
   return { at, id };
 }
+
+const UUID_PATTERN =
+  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;

@@ -69,12 +69,22 @@ function message(overrides: Partial<Message> & { id: string; text: string }): Me
   };
 }
 
-function page(messages: Message[]): MessagePage {
-  return { messages, nextCursor: null, hasMore: false };
+/**
+ * A last page.
+ *
+ * `nextCursor` is a parameter because a real last page CAN carry one: `cursorPageFields` in
+ * @lattice/schema says the two fields answer different questions, and `toPage` mints a cursor
+ * from the last row whether or not there is anything after it — it is where a poller would
+ * resume. `hasMore` is the field that says whether to ask again.
+ */
+function page(messages: Message[], nextCursor: string | null = null): MessagePage {
+  return { messages, nextCursor, hasMore: false };
 }
 
 interface Stubs {
   messages: Message[];
+  /** Sent back on the final page, to prove the client pages on `hasMore` and not on this. */
+  trailingCursor?: string;
   decisions?: Message[];
   digestOn?: boolean;
   digestEntries?: { message: Message; channel: { id: string; path: string; title: string } }[];
@@ -147,6 +157,7 @@ function stub(config: Stubs) {
             query.threadTs === undefined
               ? config.messages.filter((m) => m.threadTs === null)
               : config.messages.filter((m) => m.threadTs === query.threadTs),
+            config.trailingCursor ?? null,
           ),
         ),
       decisions: () =>
@@ -194,6 +205,23 @@ describe('the channel', () => {
     render({ messages: [message({ id: fixtureId('m1'), text: 'first' })] });
     expect(await screen.findByTestId('channel')).toHaveAttribute('data-node-id', HUD.id);
     expect(await screen.findByText('first')).toBeInTheDocument();
+  });
+
+  /**
+   * A page envelope carries `nextCursor` AND `hasMore`, and they are not the same claim: the
+   * cursor stays meaningful past the last row so a poller knows where to resume. A client that
+   * pages on the cursor therefore never reaches the end — the "older messages" affordance stays
+   * lit on a fully loaded channel and scrolling to the top spends a request finding nothing.
+   */
+  it('stops paging on hasMore, not on a cursor the last page still carries', async () => {
+    render({
+      messages: [message({ id: fixtureId('m1'), text: 'first' })],
+      trailingCursor: 'a-cursor-that-is-not-null',
+    });
+
+    expect(await screen.findByText('first')).toBeInTheDocument();
+    expect(screen.queryByText(/scroll up for older messages/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/loading older/i)).not.toBeInTheDocument();
   });
 
   it('renders a resolved #path as a link to the node and an unresolvable one as text', async () => {

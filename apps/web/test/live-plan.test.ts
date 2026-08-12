@@ -150,6 +150,34 @@ describe('planInvalidation, chat', () => {
     ).toContainEqual({ kind: 'decisions', nodeId: 'n1' });
   });
 
+  /**
+   * The two message events that change what a MENTIONED node shows without emitting a reference
+   * event of their own. An edit that keeps a mention emits nothing for it — nothing appeared or
+   * disappeared — and a soft delete keeps the reference rows, so neither produces a
+   * `reference.created` or `reference.removed`. `reference_targets` on the message event is the
+   * only notice the mentioned node gets, and without it a Mentions view left open shows the old
+   * text, or a mention whose sentence has been deleted.
+   */
+  it('refreshes a mentioned node’s Mentions view when the mentioning message is edited or deleted', () => {
+    const edited = planInvalidation(
+      event('message.edited', { message_id: 'm', reference_targets: ['target', 'other'] }),
+      unknownParent,
+    );
+    expect(edited).toContainEqual({ kind: 'references', nodeId: 'target' });
+    expect(edited).toContainEqual({ kind: 'references', nodeId: 'other' });
+
+    const deleted = planInvalidation(
+      event('message.deleted', { message_id: 'm', reference_targets: ['target'] }),
+      unknownParent,
+    );
+    expect(deleted).toContainEqual({ kind: 'references', nodeId: 'target' });
+
+    // A message that mentioned nothing invalidates nobody's mentions.
+    expect(
+      planInvalidation(event('message.deleted', { message_id: 'm' }), unknownParent),
+    ).not.toContainEqual({ kind: 'references', nodeId: 'n1' });
+  });
+
   it('sends a reference to the TARGET’s panes, never the poster’s', () => {
     // `event.node_id` is the target; `source_channel_id` is where it was typed.
     const plan = planInvalidation(

@@ -105,6 +105,14 @@ export function toPage<T>(
   const last = items.at(-1);
   return {
     items,
+    // NON-NULL EVEN WHEN `hasMore` IS FALSE, and that is the contract rather than an oversight:
+    // `cursorPageFields` in `@lattice/schema` says the two answer different questions. "Is there
+    // more right now" is `hasMore`; "where would I resume" is still meaningful on the last page,
+    // because a later write lands past this position and a client polling a live channel wants
+    // exactly that token. Null only when there is no row to mint one from.
+    //
+    // THE COROLLARY, because it has already caught one client: paging on `nextCursor !== null`
+    // never terminates cleanly. Ask `hasMore`.
     nextCursor: last === undefined ? null : encodePageCursor(position(last)),
     hasMore,
   };

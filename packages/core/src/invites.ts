@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { and, desc, eq, gt, isNotNull, isNull, lte, sql } from 'drizzle-orm';
 import { invite, type Executor, type InviteRow } from '@lattice/db';
 import type {
@@ -11,7 +11,7 @@ import type {
 import { authorize, type OperationContext } from './context.js';
 import { appendEvent } from './events.js';
 import { NotFoundError } from './errors.js';
-import { hashToken } from './tokens.js';
+import { hashToken, hashesMatch } from './tokens.js';
 
 /**
  * Invites: the only way to get an account after the first one.
@@ -183,9 +183,7 @@ export async function findLiveInvite(exec: Executor, token: string): Promise<Inv
     .limit(1);
 
   if (!row) return null;
-  const a = Buffer.from(presentedHash, 'hex');
-  const b = Buffer.from(row.tokenHash, 'hex');
-  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+  if (!hashesMatch(presentedHash, row.tokenHash)) return null;
   return row;
 }
 

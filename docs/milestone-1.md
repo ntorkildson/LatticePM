@@ -113,10 +113,16 @@ a `curl` user asking `/search?q=inven` gets message hits and no node hits, with 
 response saying why. Either the server grows a node provider or the response says "nodes are
 client-side"; today it does neither.
 
-**`facet:` over `GET /search` still matches nothing.** `PgMessageProvider` projects
-`node.facets_resolved`, which is the M2 column and is `{}`. So the same filter that works in the
-browser index and over MCP returns nothing over HTTP — and for a different reason than the one the
-UI explains. The node corpus was fixed; the message provider's projection was not.
+**~~`facet:` over `GET /search` still matches nothing.~~ Fixed in `3d98258`.** It used to:
+`PgMessageProvider` both projected and filtered on `node.facets_resolved` — the _inherited_ set,
+which is M2 work and is `{}` on every row — while the node corpus had already been moved onto the
+direct facets in `node_facet`. One filter therefore meant two different things depending on which
+surface asked it: right in the browser index and over MCP, empty over HTTP. Both halves moved
+together, because the push-down in `sql.ts` decides which rows come back at all and a projection
+fix alone would still have filtered every tagged node out in SQL. `facet:k=v`, `facet:k`, and
+`has:facet` now read the same source on all three surfaces. Left here rather than deleted because
+the shape of the bug — one query language, two backing columns — is the thing to watch for when
+facet _inheritance_ actually lands and `facets_resolved` stops being empty.
 
 **`has:blocker` and `body:` are not answerable against nodes.** `blocks` edges and node bodies are
 not in the node corpus. The web client lists them as clauses it could not apply and returns a

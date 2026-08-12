@@ -98,12 +98,16 @@ export type TokenVerification =
   | { ok: false; reason: 'disabled'; principal: Principal };
 
 /**
- * Constant-time comparison of the presented token against the stored hash.
+ * Constant-time comparison of a presented secret's hash against the stored one.
  *
  * The lookup is already by hash — an indexed equality on a 256-bit digest — so this adds little,
  * but "little" is not "nothing" and the cost is a memcmp.
+ *
+ * Exported because `session` and `invite` are the same kind of secret stored the same way, and
+ * three private copies of a comparison this small are three places for one of them to drift into
+ * `===` during a refactor. `hashToken` is shared for exactly the same reason.
  */
-function hashesMatch(presentedHash: string, storedHash: string): boolean {
+export function hashesMatch(presentedHash: string, storedHash: string): boolean {
   const a = Buffer.from(presentedHash, 'hex');
   const b = Buffer.from(storedHash, 'hex');
   return a.length === b.length && timingSafeEqual(a, b);

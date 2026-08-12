@@ -298,7 +298,7 @@ export function registerAuthRoutes(router: Router): void {
       operationId: 'createInvite',
       summary: 'Mint an invite',
       description:
-        "The only response in this API that carries an invite secret; there is no second way to read it. Hand it over out of band — this system has no mail delivery, which is why §7.5's magic links are not here. The role is chosen here and is not negotiable at acceptance.",
+        "The only response in this API that carries an invite secret; there is no second way to read it. Hand it over out of band — this system has no mail delivery, which is why §7.5's magic links are not here. The role is chosen here and is not negotiable at acceptance. Deliberately NOT idempotent — see the note in the source.",
       tags: ['auth'],
       body: createInviteInputSchema,
       responses: [
@@ -309,7 +309,23 @@ export function registerAuthRoutes(router: Router): void {
         },
       ],
       errors: [400, 401, 403],
-      idempotent: true,
+      /**
+       * THE ONE WRITE IN THIS API THAT IS NOT IDEMPOTENT, AND IT HAS TO STAY THAT WAY.
+       *
+       * `Idempotency-Key` works by storing the serialised response so that a retry can replay it,
+       * and this is the only response in the system whose body carries a secret. Marking it
+       * idempotent put the plaintext invite token into `idempotency_key.response_body` for that
+       * table's full 24-hour retention — a token `invites.ts` deliberately stores only as a
+       * sha256 hash, sitting in the clear in the same database and in every backup of it.
+       *
+       * The cost of not having it is that a retried mint produces a second invite: an unused row
+       * that expires on its own and that an admin can see and revoke in `GET /invites`. That is a
+       * far smaller problem than a secret at rest.
+       *
+       * If this ever has to be idempotent, the fix is to teach `idempotency.ts` which response
+       * fields must never be stored — not to turn this flag back on.
+       */
+      idempotent: false,
     },
     async ({ body, principal, deps }) => {
       const created = await deps.service.createInvite(principal, body);

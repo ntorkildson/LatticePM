@@ -246,6 +246,17 @@ describe('the chat routes', () => {
       404,
     );
     expect((await raw(h, 'GET', '/nodes/Game/messages?cursor=notacursor')).status).toBe(400);
+
+    // The one that used to be a 500. This cursor is well-formed base64url and carries a real
+    // timestamp, so it gets all the way past `decodePageCursor`'s earlier checks — and its
+    // tiebreak is then interpolated into SQL as `::uuid`, where Postgres raises 22P02, a SQLSTATE
+    // nothing maps. A tampered query string is a client mistake and owes a 400.
+    const wellFormedBadTiebreak = Buffer.from('2026-01-01T00:00:00.000Z|notauuid').toString(
+      'base64url',
+    );
+    const refused = await raw(h, 'GET', `/nodes/Game/messages?cursor=${wellFormedBadTiebreak}`);
+    expect(refused.status).toBe(400);
+    expect((refused.body as { error: { code: string } }).error.code).not.toBe('internal');
   });
 
   it('describes every chat route in the generated OpenAPI document', async () => {

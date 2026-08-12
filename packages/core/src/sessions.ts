@@ -1,9 +1,9 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { and, desc, eq, gt, isNull, ne, sql } from 'drizzle-orm';
 import { session, type Executor, type SessionRow } from '@lattice/db';
 import type { Principal, Session } from '@lattice/schema';
 import { getPrincipal } from './principals.js';
-import { hashToken } from './tokens.js';
+import { hashToken, hashesMatch } from './tokens.js';
 
 /**
  * Server-side sessions: the credential a human holds, as opposed to the one a program holds.
@@ -119,12 +119,6 @@ export type SessionVerification =
   | { ok: true; principal: Principal; session: Session }
   | { ok: false; reason: 'unknown' }
   | { ok: false; reason: 'disabled'; principal: Principal };
-
-function hashesMatch(presented: string, stored: string): boolean {
-  const a = Buffer.from(presented, 'hex');
-  const b = Buffer.from(stored, 'hex');
-  return a.length === b.length && timingSafeEqual(a, b);
-}
 
 /**
  * Resolve a presented session secret to the principal it belongs to.

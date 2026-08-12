@@ -553,6 +553,13 @@ export async function editMessage(
       revision: edited.revision,
       excerpt,
       reference_count: resolved.length,
+      // A pinned Decision's excerpt is cut from this body, so an edit to one changes what the
+      // brief and the Decisions strip say. Without this the client cannot tell which edits
+      // matter to that list.
+      is_decision: edited.isDecision,
+      // A target that is still mentioned gets no reference event — nothing appeared or
+      // disappeared — but the words the referenced node displays did change.
+      reference_targets: resolved.map((target) => target.targetNodeId),
     },
   });
 
@@ -604,6 +611,14 @@ export async function deleteMessage(
     .returning();
   if (!row) throw new Error('message delete returned no row');
 
+  // The reference ROWS stay — see C4; `deleted_at` is the filter and `listInboundReferences`
+  // already applies it — but the mention has stopped being visible on the node it named, and
+  // this event's `node_id` is the source channel, so nothing else would tell that node.
+  const targets = await ctx.exec
+    .select({ targetNodeId: messageReference.targetNodeId })
+    .from(messageReference)
+    .where(eq(messageReference.messageId, row.id));
+
   const eventSeq = await appendEvent(ctx.exec, {
     actorId: ctx.principal.id,
     nodeId: channelNode.id,
@@ -614,6 +629,7 @@ export async function deleteMessage(
       author_id: row.authorId,
       deleted_by: ctx.principal.id,
       was_decision: row.isDecision,
+      reference_targets: targets.map((target) => target.targetNodeId),
     },
   });
 

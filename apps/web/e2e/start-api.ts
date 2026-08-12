@@ -47,17 +47,24 @@ await resetSchema(pool);
 await migrate(pool);
 
 const port = Number(process.env.WEB_E2E_API_PORT ?? 4010);
+const appOrigin = `http://127.0.0.1:${Number(process.env.WEB_E2E_APP_PORT ?? 4173)}`;
+
 const server = await buildServer({
   db,
   config: {
     databaseUrl: url,
     host: '127.0.0.1',
     port,
-    // The browser has no way to hold a token before someone types one, and the point of this
-    // suite is the UI rather than the credential path. Dev mode is a documented, warned-about
-    // server posture, not a hole opened for the tests.
-    authMode: 'dev',
+    // `token`, not `dev`. Until M2 this suite ran with authentication off, because the browser
+    // had no way to hold a credential before somebody typed one. It does now: the fixtures
+    // register the first account and sign in through the real form, so every spec here drives
+    // the same door a person does and the dev hatch is not part of the tested surface.
+    authMode: 'token',
     devPrincipal: 'e2e',
+    // Required, and it is the thing that silently breaks the session cookie without it. The app
+    // is served from another PORT, which makes it another ORIGIN, and `Access-Control-Allow-
+    // Credentials` is only sent for an explicit allowlist — see `apps/server/src/app.ts`.
+    corsOrigins: [appOrigin],
     logLevel: 'warn',
   },
 });

@@ -67,8 +67,15 @@ export function useChannelMessages(
         ...(pageParam === undefined ? {} : { cursor: pageParam }),
         ...(threadTs === null ? {} : { threadTs }),
       }),
-    // Opaque, by contract. Nothing in this client may look inside it.
-    getNextPageParam: (page) => page.nextCursor ?? undefined,
+    // `hasMore` FIRST, then the cursor. A page envelope carries both because they answer
+    // different questions (`cursorPageFields` in @lattice/schema says so): `nextCursor` stays
+    // meaningful on the last page — it is where a poller would resume when a later write lands —
+    // so paging on `nextCursor !== null` alone never terminates. `hasNextPage` would stay true on
+    // a fully loaded channel, the "scroll up for older messages" hint would never go away, and
+    // reaching the top would spend a round trip discovering there is nothing there.
+    //
+    // The cursor itself stays opaque. Nothing in this client may look inside it.
+    getNextPageParam: (page) => (page.hasMore ? (page.nextCursor ?? undefined) : undefined),
   });
 }
 

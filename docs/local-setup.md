@@ -1,9 +1,15 @@
-# Lattice M1 — local setup
+# Lattice — local setup
 
-Verified end to end on 2026-08-11 from a fresh `git clone` of `lattice-m1.bundle`.
-Every command below was actually run. The one exception is marked **UNVERIFIED**.
+Verified end to end from a fresh clone: first on 2026-08-11 for M1, and re-run against a database
+created from nothing on 2026-08-12 for M2 (auth and chat). Every command below was actually run.
+The one exception is marked **UNVERIFIED**.
 
 Target: macOS or Linux. Roughly 10 minutes.
+
+**If you have done this before, the two things M2 changed are:** the server no longer needs a
+token to be useful — the first `POST /auth/register` on an unclaimed instance needs no invite and
+makes you the admin (§6) — and a cross-origin web client now needs `LATTICE_CORS_ORIGINS` set or
+the session cookie is silently dropped (§7).
 
 ---
 
@@ -122,8 +128,16 @@ pnpm db:migrate
 applied 0001_init.sql
 applied 0002_core_registry.sql
 applied 0003_api_realtime.sql
-applied 3 migration(s)
+applied 0004_auth.sql
+applied 0005_chat.sql
+applied 5 migration(s)
 ```
+
+> `0004_auth.sql` and `0005_chat.sql` are M2. `0004` adds `principal.role`, `instance_claim`,
+> `principal_credential`, `session`, `invite`, and `path_grant`; `0005` adds `message_reference`,
+> `channel_read`, and the `channel.digest_descendants` flag, and rebuilds the message search
+> index. Both apply cleanly on a database that is already at `0003` — re-running `pnpm db:migrate`
+> on an M1 database applies exactly those two and prints `applied 2 migration(s)`.
 
 > **`DATABASE_URL` must be exported in your shell. Copying `.env.example` to `.env` does nothing.**
 > There is no `dotenv` anywhere in this repo — no dependency, no lockfile entry, no loader. Every
@@ -154,26 +168,81 @@ nodes created:       15
 
 ---
 
-## 6. Start the API
-
-Shortest honest path to a working UI: run the server in dev auth mode.
+## 6. Start the API, and claim the instance
 
 ```bash
 export DATABASE_URL=postgres://lattice:lattice@127.0.0.1:5432/lattice
+export LATTICE_CORS_ORIGINS=http://127.0.0.1:5173     # needed in §7; harmless now
+pnpm --filter @lattice/server dev                     # default LATTICE_AUTH_MODE=token
+```
+
+```
+{"level":30,...,"msg":"Server listening at http://127.0.0.1:4000"}
+```
+
+**Then make yourself an account.** Registration is invite-only *except* for the very first
+account: while nobody has claimed the instance, `POST /auth/register` needs no invite token and
+the account it creates is the admin. This is the honest path and it is no longer than the dev one.
+
+```bash
+curl -s http://127.0.0.1:4000/auth/status
+# {"instanceClaimed":false,"devMode":false}
+
+curl -s -c jar.txt -X POST http://127.0.0.1:4000/auth/register \
+  -H 'content-type: application/json' \
+  -d '{"handle":"nate","displayName":"Nate","password":"correct-horse-battery"}'
+```
+
+```
+{"principal":{"id":"302ebefe-...","kind":"human","handle":"nate","displayName":"Nate",
+ "role":"admin","createdAt":"2026-08-12T09:35:00.882Z","disabledAt":null},
+ "claimedInstance":true,"eventSeq":"23"}
+```
+
+> The session token comes back as an httpOnly `Set-Cookie: lattice_session=lts_…` and **never in
+> the body** — `curl -c jar.txt` is how you keep it. `claimedInstance: true` means you were first.
+> Passwords are at least 12 characters and there are no composition rules; they are stored as
+> scrypt with a per-account salt. From here on, everybody else needs an invite you mint:
+>
+> ```bash
+> curl -s -b jar.txt -X POST http://127.0.0.1:4000/invites \
+>   -H 'content-type: application/json' -d '{"role":"contractor","handleHint":"dana"}'
+> # {"invite":{...,"role":"contractor",...},"token":"lti_…","eventSeq":"24"}
+> ```
+>
+> That `lti_…` is shown **once** and stored only as a hash. Hand it over out of band; there is no
+> mail delivery. The recipient passes it as `inviteToken` to `POST /auth/register`, and the role
+> is the one you chose, not one they ask for.
+
+Three roles, and the only one that is restricted is `contractor`: admins and members read, write,
+post, and assign everywhere (only an admin gets `admin` actions — the registry, invites, roles,
+grants), while a contractor reads and posts everywhere and can only **change** things inside a
+subtree you grant them:
+
+```bash
+curl -s -b jar.txt -X POST http://127.0.0.1:4000/grants \
+  -H 'content-type: application/json' \
+  -d '{"principalId":"<dana-id>","node":{"path":"Game.Audio"},"actions":["write"]}'
+```
+
+### The dev hatch, if you want it
+
+```bash
 LATTICE_AUTH_MODE=dev pnpm --filter @lattice/server dev
 ```
 
 ```
-{"level":40,...,"msg":"LATTICE_AUTH_MODE=dev: unauthenticated requests run as 'dev'. Never do this outside development."}
-{"level":30,...,"msg":"Server listening at http://127.0.0.1:4000"}
+{"level":40,...,"msg":"LATTICE_AUTH_MODE=dev: every unauthenticated request runs as 'dev', which is an ADMIN — ..."}
 ```
 
-> **Tradeoff:** `dev` mode makes every unauthenticated request run as a principal named `dev`,
-> created on demand — no token to mint, no token to paste. It is a shortcut past authentication,
-> not past attribution: writes are still recorded against that principal in the event log. It
-> warns on every start. Never run it anywhere but a laptop.
+> Every unauthenticated request runs as a principal named `dev`, created on demand **as an
+> admin** — no token to mint, no password to type. It is a shortcut past authentication, not past
+> attribution: writes are still recorded against that principal in the event log. The server
+> **refuses to start** in this mode under `NODE_ENV=production`. You should not need it now that
+> registration exists; it stays because `apps/mcp` and the web client both have a matching door
+> and removing one of three would be worse than keeping all three honest.
 
-The token path, if you want it (also verified):
+The bearer-token path, unchanged since M1 and still how a script or an agent authenticates:
 
 ```bash
 pnpm --filter @lattice/server token -- --handle nate --name laptop
@@ -198,15 +267,40 @@ curl -s http://127.0.0.1:4000/ready
 {"status":"ok","version":"0.1.0","database":"up","eventSeq":"22"}
 ```
 
-With `LATTICE_AUTH_MODE=dev`, data comes back with no credential at all:
+`/health`, `/ready`, and `/auth/status` are the only reads that need no credential (plus
+`/auth/register` and `/auth/login`, which produce one). Everything else is `401` without one, and
+the server refuses at startup to register any other route as public.
 
 ```bash
-curl -s "http://127.0.0.1:4000/nodes?limit=2" | head -c 120
+curl -s "http://127.0.0.1:4000/nodes?limit=2"
+# {"error":{"code":"unauthenticated","message":"no credential: sign in for a session cookie, or send `Authorization: Bearer <token>`",...}}
+
+curl -s -b jar.txt "http://127.0.0.1:4000/nodes?limit=2" | head -c 120
 # {"nodes":[{"id":"447bb2ae-...","parentId":null,"path":"Game","slug":"Game","title":"Game",...
 ```
 
-In default `token` mode the same call is `401 unauthenticated`, and with the header it is `200`.
-Also live: `/docs` (200, `text/html`), `/openapi.json`, `/ws`.
+The session cookie from §6 and an `Authorization: Bearer lat_…` token are both valid at every
+route; the header wins when you send both. With `LATTICE_AUTH_MODE=dev` the unauthenticated call
+succeeds too. Also live: `/docs` (200, `text/html`), `/openapi.json`, `/ws` — and `/ws` now
+accepts the session cookie, so a signed-in browser no longer needs `?token=`.
+
+Chat, end to end, with the cookie from §6:
+
+```bash
+curl -s -b jar.txt -X POST http://127.0.0.1:4000/messages \
+  -H 'content-type: application/json' \
+  -d '{"channel":{"path":"Game.Combat.HUD"},
+       "body":[{"type":"text","spans":[{"text":"blocked on #Game.Inventory.UI"}]}]}'
+# {"message":{...},"references":[{...,"refText":"#Game.Inventory.UI","target":{"path":"Game.Inventory.UI",...}}],
+#  "unresolvedReferences":[],"eventSeq":"24"}
+
+curl -s -b jar.txt -G --data-urlencode 'q=blocked' http://127.0.0.1:4000/search | head -c 160
+# {"results":[{"kind":"message","path":"Game.Combat.HUD","score":...,"snippet":"blocked on #Game.Inventory.UI"}],...
+```
+
+> A `#path` that names no node is **not** an error: it comes back in `unresolvedReferences` and is
+> stored as plain text, so a mention typo is visible in the composer rather than on the next page
+> load.
 
 ---
 
@@ -347,10 +441,31 @@ export TEST_DATABASE_URL=postgres://lattice:lattice@127.0.0.1:5432/lattice_test
 pnpm test
 ```
 
-Result: **689 tests passed**, exit 0, in about 90 seconds
-(vcs 169, search 156, core 140, server 99, mcp 49, web 76). The role in `TEST_DATABASE_URL` needs
-`CREATEDB` — each suite drops and recreates its own database (`lattice_test`, `lattice_api_test`,
-`lattice_mcp_test`, `lattice_search_test`).
+Result after M2: **904 tests passed**, exit 0, in about 90 seconds
+(vcs 175, search 156, core 240, server 134, mcp 49, web 150; it was 689 at the end of M1). The
+role in `TEST_DATABASE_URL` needs `CREATEDB` — each suite drops and recreates its own database
+(`lattice_test`, `lattice_api_test`, `lattice_mcp_test`, `lattice_search_test`).
+
+### The browser suite is a separate command
+
+`pnpm test` does **not** run Playwright. The end-to-end specs need a Chromium download and two
+servers, so they have their own command:
+
+```bash
+pnpm --filter @lattice/web exec playwright install chromium    # once
+export WEB_E2E_DATABASE_URL=postgres://lattice:lattice@127.0.0.1:5432/lattice_web_e2e
+pnpm --filter @lattice/web e2e
+```
+
+Result: **10 specs passed** — 4 M1 acceptance criteria, 5 M2 ones (first-run registration and
+sign-in, posting with a `#path`, the mention arriving on the node it named, promoting a Decision,
+and the descendant digest), and the screenshot capture. It starts its own API on `:4010` and its
+own `vite preview` on `:4173`, creates and migrates `lattice_web_e2e` itself, and — since M2 —
+runs the API in `token` mode and signs in through the real form rather than with authentication
+off.
+
+> **It rewrites `docs/screenshots/*.png`,** which are committed deliverables. `git status` will
+> show two modified files afterwards.
 
 ---
 
@@ -360,12 +475,39 @@ Result: **689 tests passed**, exit 0, in about 90 seconds
 pnpm db:reset
 ```
 
-> **This wipes your tokens.** `db:reset` drops the whole `public` schema, which includes
-> `principal` and `api_token`. I verified: after a reset both tables are empty and a previously
-> minted token gets `401`. Re-run `pnpm db:template game-studio` and re-mint. A server left
-> running survives it — `/ready` stays `"database":"up"` with `eventSeq: null`.
+> **This wipes your accounts as well as your tokens.** `db:reset` drops the whole `public` schema,
+> which includes `principal`, `api_token`, `principal_credential`, `session`, `invite`,
+> `path_grant`, and `instance_claim`. After a reset the instance is unclaimed again, so the next
+> `POST /auth/register` needs no invite and makes a new admin — which is the fastest way back to a
+> working setup. Re-run `pnpm db:template game-studio` too. A server left running survives it —
+> `/ready` stays `"database":"up"` with `eventSeq: null`.
 
 ---
+
+## Every environment variable
+
+Nothing here reads a `.env` file — there is no `dotenv` dependency anywhere in the tree. Export
+these in your shell, direnv, or process manager. `.env.example` is a reference sheet.
+
+| Variable | Who reads it | Default | Notes |
+| --- | --- | --- | --- |
+| `DATABASE_URL` | migrations, templates, server, MCP | none — **required** | Must be exported; a `.env` file does nothing. |
+| `TEST_DATABASE_URL` | `pnpm test` | none | Each suite substitutes its own database name. Role needs `CREATEDB`. |
+| `WEB_E2E_DATABASE_URL` | `pnpm --filter @lattice/web e2e` | `…/lattice_web_e2e` | Created and migrated by the suite itself. |
+| `HOST` / `PORT` | server | `127.0.0.1` / `4000` | |
+| `LATTICE_AUTH_MODE` | server, MCP | `token` | `token` requires a credential on every route. `dev` runs unauthenticated requests as an **admin** and is **refused under `NODE_ENV=production`**. |
+| `LATTICE_DEV_PRINCIPAL` | server | `dev` | Handle of the principal `dev` mode runs as. |
+| **`LATTICE_CORS_ORIGINS`** | server | unset (allow every origin, **no credentials**) | **M2, and the one that silently breaks sign-in.** Comma-separated allowlist. `Access-Control-Allow-Credentials: true` is sent *only* when this is set, so a cross-origin browser client cannot hold the session cookie without it. See §7. |
+| `LATTICE_STATEMENT_TIMEOUT_MS` | server | `30000` | |
+| `LOG_LEVEL` / `LATTICE_VERSION` | server | `info` / `0.1.0` | |
+| `LATTICE_MCP_TOKEN` | MCP | none | A `lat_…` bearer token. Unchanged by M2. |
+| `LATTICE_MCP_TRANSPORT` | MCP | `stdio` | Or `http`. |
+| `VITE_LATTICE_API` | web, at build time | `http://127.0.0.1:4000` | Outranked at runtime by `?api=` and by `localStorage`. See §7. |
+| `NODE_ENV` | server, MCP | unset | `production` makes `LATTICE_AUTH_MODE=dev` a fatal startup error. |
+
+There is no variable for a session secret, a cookie signing key, or a password pepper, and that is
+deliberate: the session cookie carries an opaque random secret that is looked up by sha256 hash,
+so there is no key to manage and nothing to rotate.
 
 ## Cheat sheet
 
@@ -377,4 +519,8 @@ pnpm db:reset
 | Client → API env var | `VITE_LATTICE_API` (beaten by `?api=` and by `localStorage`) |
 | Session cookie cross-origin | `LATTICE_CORS_ORIGINS=http://127.0.0.1:5173` on the server — **required**, or the browser drops the cookie |
 | First account | `POST /auth/register` with no invite on an unclaimed instance → admin. The sign-in screen says so. |
+| Everybody after that | An admin mints `POST /invites`; the `lti_…` token is shown once. |
+| A contractor's write access | `POST /grants` over a subtree. Reading and posting are never restricted. |
 | Skip auth | `LATTICE_AUTH_MODE=dev` on the server + the dev-mode door in the UI (shown only when the server reports it) |
+| Unit + integration tests | `pnpm test` → 904 |
+| Browser tests | `pnpm --filter @lattice/web e2e` → 10 specs (separate command; rewrites `docs/screenshots`) |

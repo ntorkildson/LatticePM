@@ -65,6 +65,14 @@ function bool(payload: Record<string, unknown>, key: string): boolean {
   return payload[key] === true;
 }
 
+/** A payload's array of node ids, tolerant of a producer that has not started sending it yet. */
+function ids(payload: Record<string, unknown>, key: string): string[] {
+  const value = payload[key];
+  return Array.isArray(value)
+    ? value.filter((entry): entry is string => typeof entry === 'string')
+    : [];
+}
+
 /** The parent's children list, or the roots list when the parent is null. */
 function levelOf(parentId: string | null): Invalidation {
   return parentId === null ? { kind: 'roots' } : { kind: 'children', nodeId: parentId };
@@ -164,6 +172,11 @@ export function planInvalidation(event: Event, parentOf: ParentLookup): Invalida
       plan.push({ kind: 'messages', nodeId }, { kind: 'events', nodeId }, { kind: 'digests' });
       // An edited message may be a Decision, and the pinned excerpt is cut from its body.
       if (bool(payload, 'is_decision')) plan.push({ kind: 'decisions', nodeId });
+      // The mentions this message still makes. They emit no reference event — nothing appeared
+      // or disappeared — but the referenced node renders the message's text, and it changed.
+      for (const target of ids(payload, 'reference_targets')) {
+        plan.push({ kind: 'references', nodeId: target });
+      }
       break;
     }
 
@@ -176,6 +189,11 @@ export function planInvalidation(event: Event, parentOf: ParentLookup): Invalida
         { kind: 'digests' },
         { kind: 'unread' },
       );
+      // A delete emits no `reference.removed` — the rows survive a soft delete — so this is the
+      // only notice the mentioned nodes get that the sentence naming them has gone.
+      for (const target of ids(payload, 'reference_targets')) {
+        plan.push({ kind: 'references', nodeId: target });
+      }
       break;
     }
 

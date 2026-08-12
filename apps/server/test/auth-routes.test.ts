@@ -210,6 +210,41 @@ describe('registration and sign-in over HTTP', () => {
     const viaToken = await raw(h, 'GET', '/auth/sessions', { token: h.token });
     expect((viaToken.body as { currentSessionId: string | null }).currentSessionId).toBeNull();
   });
+
+  /**
+   * `Idempotency-Key` replays a stored response, which means the response BODY is written to
+   * `idempotency_key.response_body` and kept for 24 hours. `POST /invites` is the one endpoint
+   * whose body carries a secret, so it must not be idempotent — otherwise a token that `invite`
+   * deliberately stores only as a sha256 hash sits in the clear in the same database, and in
+   * every backup of it.
+   */
+  it('never writes an invite secret into the idempotency store', async () => {
+    const { cookie } = await registerOwner();
+
+    const minted = await raw(h, 'POST', '/invites', {
+      token: null,
+      headers: { cookie, 'idempotency-key': 'mint-once' },
+      body: { role: 'contractor' },
+    });
+    expect(minted.status).toBe(201);
+    const token = (minted.body as { token: string }).token;
+    expect(token).toMatch(/^lti_/);
+
+    const stored = await h.db.execute<{ body: unknown }>(
+      sql`SELECT response_body AS body FROM idempotency_key WHERE key = 'mint-once'`,
+    );
+    expect(stored.rows).toHaveLength(0);
+    // Belt and braces: the secret is nowhere in that table under any key.
+    const anywhere = await h.db.execute<{ n: string }>(
+      sql`SELECT count(*) AS n FROM idempotency_key WHERE response_body::text LIKE ${'%' + token + '%'}`,
+    );
+    expect(Number(anywhere.rows[0]!.n)).toBe(0);
+
+    // And the hash is what the invite table holds, as it always was.
+    const invites = await h.db.execute<{ token_hash: string }>(sql`SELECT token_hash FROM invite`);
+    expect(invites.rows).toHaveLength(1);
+    expect(invites.rows[0]!.token_hash).not.toContain(token);
+  });
 });
 
 describe('roles over HTTP', () => {

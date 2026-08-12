@@ -139,7 +139,16 @@ export async function getChannelDigest(
   const target = (await resolveNodeRef(ctx.exec, ref)).node;
   authorize(ctx, 'read', target);
 
-  const settings = await getChannelSettings(ctx, { id: target.id });
+  // The channel row directly, rather than `getChannelSettings`: that would resolve the node a
+  // second time and re-run the authorization above, for one boolean.
+  const [settings] = await ctx.exec
+    .select({ digestDescendants: channel.digestDescendants })
+    .from(channel)
+    .where(eq(channel.id, target.id))
+    .limit(1);
+  if (!settings) {
+    throw new NotFoundError(`node '${target.path}' has no channel row`, { nodeId: target.id });
+  }
 
   const conditions = [sql`${node.path} <@ ${target.path}::ltree`];
   if (query.descendantsOnly) conditions.push(sql`${node.id} <> ${target.id}::uuid`);
