@@ -701,4 +701,3 @@ export async function withdrawProposal(
 
   return { proposal: toProposal(withdrawn), eventSeqs: [seq] };
 }
-

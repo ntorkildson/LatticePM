@@ -196,9 +196,7 @@ describe('the remaining filters', () => {
     expect(pathSet('pm:casey')).toEqual(new Set(['Game.Inventory.UI.IconSet']));
     // Owner and PM are independent: the same node can have one, the other, or both.
     expect(pathSet('assignee:dana pm:casey')).toEqual(new Set(['Game.Inventory.UI.IconSet']));
-    expect(pathSet('has:pm')).toEqual(
-      new Set(['Game.Inventory.UI', 'Game.Inventory.UI.IconSet']),
-    );
+    expect(pathSet('has:pm')).toEqual(new Set(['Game.Inventory.UI', 'Game.Inventory.UI.IconSet']));
   });
 
   it('from, assignee, and kind', () => {

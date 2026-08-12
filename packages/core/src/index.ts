@@ -91,11 +91,7 @@ export {
   type OperationContext,
 } from './context.js';
 
-export {
-  ProposalRequiredError,
-  requireProposal,
-  type GatedOperation,
-} from './proposal-gate.js';
+export { ProposalRequiredError, requireProposal, type GatedOperation } from './proposal-gate.js';
 
 export {
   PROPOSABLE_OPERATIONS,

@@ -69,33 +69,30 @@ admin is a _restricted_ token. Two consequences worth knowing before you mint on
   person; `kind` and `role` are orthogonal. A scope is what you add when you want _this particular
   credential_ to reach less than its holder does.
 
-`scripts/issue-token.ts` in `apps/server` does not take a `--scope` flag yet. Until it does, mint a
-scoped token with the same functions it calls:
+Mint one with `scripts/issue-token.ts` in `apps/server`. Both scope flags repeat:
 
 ```bash
-cd apps/server
-DATABASE_URL=postgres://lattice:lattice@127.0.0.1:5433/lattice node --import tsx -e "
-import('@lattice/db').then(async (dbm) => {
-  const core = await import('@lattice/core');
-  const { db, close } = dbm.connect({ connectionString: process.env.DATABASE_URL });
-  const principal = await core.ensurePrincipal(db, {
-    kind: 'agent', handle: 'inv-pm', displayName: 'Inventory PM',
-  });
-  const issued = await core.issueToken(db, {
-    principalId: principal.id,
-    name: 'claude-desktop',
-    scope: { paths: [{ path: 'Game.Inventory' }], actions: ['write', 'post'] },
-  });
-  console.log(issued.token);
-  await close();
-});
-"
+pnpm --filter @lattice/server token -- \
+  --handle inv-pm --kind agent --name claude-desktop \
+  --scope-path Game.Inventory --scope-action write --scope-action post
 ```
 
-Every named subtree has to exist — a scope pointing at nothing is a revoked token spelled as a
-live one — and each entry is stored as `(nodeId, path)`. The id is the identity: `verifyToken`
-re-derives the live path on every authentication, so a subtree that moves takes its scoped tokens
-with it and there is no repair pass to forget.
+```
+principal : inv-pm (agent) 0b7c…
+token id  : 4f2a…
+token     : lat_…
+scope     : Game.Inventory (9e11…)
+actions   : write, post
+```
+
+`--scope-path` takes a path or a node uuid, interchangeably. Omit `--scope-action` for "every verb
+the principal already has"; omit both flags for an unscoped token. The script prints the _resolved_
+scope, so you can read back what the credential reaches before handing it to an agent.
+
+Every named subtree has to exist — a scope pointing at nothing is a revoked token spelled as a live
+one — and each entry is stored as `(nodeId, path)`. The id is the identity: `verifyToken` re-derives
+the live path on every authentication, so a subtree that moves takes its scoped tokens with it and
+there is no repair pass to forget.
 
 The server prints what it resolved on stderr at startup:
 

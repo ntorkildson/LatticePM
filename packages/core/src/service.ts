@@ -320,10 +320,7 @@ export class LatticeService {
     );
   }
 
-  async listRoots(
-    actor: Actor,
-    options?: Partial<{ includeArchived: boolean }>,
-  ): Promise<Node[]> {
+  async listRoots(actor: Actor, options?: Partial<{ includeArchived: boolean }>): Promise<Node[]> {
     return listRoots(await this.context(actor), listChildrenOptionsSchema.parse(options ?? {}));
   }
 
@@ -343,11 +340,7 @@ export class LatticeService {
    * The orienting read (§8.4): objective, state, assignee, facets, children by category, open
    * blockers, and recent activity, in one call. Shaped and capped, never a dump.
    */
-  async getNodeBrief(
-    actor: Actor,
-    ref: NodeRef,
-    options?: NodeBriefOptions,
-  ): Promise<NodeBrief> {
+  async getNodeBrief(actor: Actor, ref: NodeRef, options?: NodeBriefOptions): Promise<NodeBrief> {
     return getNodeBrief(await this.context(actor), nodeRefSchema.parse(ref), options ?? {});
   }
 
@@ -509,11 +502,7 @@ export class LatticeService {
     return this.transaction(actor, (ctx) => createFacetKey(ctx, parsed));
   }
 
-  async addFacetValues(
-    actor: Actor,
-    key: string,
-    input: unknown,
-  ): Promise<FacetVocabularyEntry> {
+  async addFacetValues(actor: Actor, key: string, input: unknown): Promise<FacetVocabularyEntry> {
     const parsed = addFacetValuesInputSchema.parse(input);
     return this.transaction(actor, (ctx) => addFacetValues(ctx, key, parsed));
   }
@@ -625,10 +614,7 @@ export class LatticeService {
     return listInvites(await this.context(actor), parsed);
   }
 
-  async revokeInvite(
-    actor: Actor,
-    input: unknown,
-  ): Promise<{ invite: Invite; eventSeq: bigint }> {
+  async revokeInvite(actor: Actor, input: unknown): Promise<{ invite: Invite; eventSeq: bigint }> {
     const parsed = revokeInviteInputSchema.parse(input);
     return this.transaction(actor, (ctx) => revokeInvite(ctx, parsed));
   }
@@ -692,11 +678,7 @@ export class LatticeService {
     return getMessage(await this.context(actor), uuidSchema.parse(id));
   }
 
-  async listChannelMessages(
-    actor: Actor,
-    ref: NodeRef,
-    query?: unknown,
-  ): Promise<MessagePage> {
+  async listChannelMessages(actor: Actor, ref: NodeRef, query?: unknown): Promise<MessagePage> {
     const parsed = listChannelMessagesQuerySchema.parse(query ?? {});
     return listChannelMessages(await this.context(actor), nodeRefSchema.parse(ref), parsed);
   }
@@ -717,10 +699,7 @@ export class LatticeService {
   }
 
   /** Mentions made BY one message. */
-  async listOutboundReferences(
-    actor: Actor,
-    messageId: string,
-  ): Promise<OutboundReference[]> {
+  async listOutboundReferences(actor: Actor, messageId: string): Promise<OutboundReference[]> {
     return listOutboundReferences(await this.context(actor), uuidSchema.parse(messageId));
   }
 

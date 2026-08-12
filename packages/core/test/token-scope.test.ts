@@ -155,9 +155,7 @@ describe('scopedAuthorizer', () => {
   it('does not widen a contractor: the scope is ANDed with their grants, not ORed', () => {
     const contractor = principalWith('contractor');
     // A grant over Game.Art, and a token scoped to Game.Audio. The intersection is empty.
-    const withGrant = rolePolicy([
-      { id: 'g', nodeId: 'n', path: 'Game.Art', actions: ['write'] },
-    ]);
+    const withGrant = rolePolicy([{ id: 'g', nodeId: 'n', path: 'Game.Art', actions: ['write'] }]);
     const scoped = scopedAuthorizer(withGrant, scope(['Game.Audio']));
     expect(scoped(contractor, 'write', fakeNode('Game.Art.Characters')).allowed).toBe(false);
     expect(scoped(contractor, 'write', fakeNode('Game.Audio.Mixer')).allowed).toBe(false);

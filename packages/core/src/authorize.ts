@@ -1,10 +1,4 @@
-import type {
-  GrantableAction,
-  Node,
-  Principal,
-  PrincipalRole,
-  TokenScope,
-} from '@lattice/schema';
+import type { GrantableAction, Node, Principal, PrincipalRole, TokenScope } from '@lattice/schema';
 import { ForbiddenError } from './errors.js';
 import { isAtOrBelow } from './paths.js';
 

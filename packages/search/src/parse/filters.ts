@@ -171,7 +171,7 @@ export const FILTERS: readonly FilterSpec[] = [
   },
   {
     name: 'pm',
-    summary: "PM handle — who is driving a node, as against `assignee:`, who owns it.",
+    summary: 'PM handle — who is driving a node, as against `assignee:`, who owns it.',
     example: 'pm:dana',
     build: (value, ctx) =>
       value.length === 0

@@ -146,7 +146,9 @@ describe('an agent principal', () => {
     await h.service.setState(h.agent, { node: { id: t.mixer }, state: 'active' });
     expect((await h.service.getNode(h.nate, { id: t.mixer })).node.state).toBe('active');
 
-    const refusal = await gated(h.service.setState(h.agent, { node: { id: t.mixer }, state: 'done' }));
+    const refusal = await gated(
+      h.service.setState(h.agent, { node: { id: t.mixer }, state: 'done' }),
+    );
     expect(refusal.operation).toBe('setState');
     expect((await h.service.getNode(h.nate, { id: t.mixer })).node.state).toBe('active');
   });
@@ -258,9 +260,7 @@ describe('an agent principal', () => {
     expect(await h.service.listProposals(h.nate, { status: 'all' })).toEqual([]);
 
     // Inside the grant it becomes a proposal rather than a refusal.
-    const refusal = await gated(
-      h.service.archiveNode(contractorAgent, { node: { id: t.art } }),
-    );
+    const refusal = await gated(h.service.archiveNode(contractorAgent, { node: { id: t.art } }));
     expect(refusal.proposal?.nodeId).toBe(t.art);
   });
 
@@ -297,7 +297,10 @@ describe('approving', () => {
     const refusal = await gated(h.service.archiveNode(h.agent, { node: { id: t.audio } }));
     const id = refusal.proposal!.id;
 
-    const decided = await h.service.approveProposal(h.nate, { id, note: 'yes, that branch is done' });
+    const decided = await h.service.approveProposal(h.nate, {
+      id,
+      note: 'yes, that branch is done',
+    });
 
     expect(decided.proposal.status).toBe('applied');
     expect(decided.proposal.decidedBy).toBe(h.nate.id);
