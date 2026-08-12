@@ -83,6 +83,9 @@ export async function createHarness(): Promise<Harness> {
         kind: 'human',
         handle: 'nate',
         displayName: 'Nate',
+        // The studio's owner, and an admin: most suites edit the registry, which is an `admin`
+        // action under the M2 role policy. Tests that need a member or a contractor make one.
+        role: 'admin',
       });
       harness.agent = await ensurePrincipal(db, {
         kind: 'agent',

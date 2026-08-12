@@ -1,14 +1,26 @@
+import { z } from 'zod';
 import {
   archivedNodesWireSchema,
+  authSessionWireSchema,
+  authStatusSchema,
   createdEdgeWireSchema,
+  createdInviteWireSchema,
   createdNodeWireSchema,
   decodeEdge,
   decodeEvent,
+  decodeInvite,
   decodeNode,
   decodeNodeBrief,
   decodeNodeFacet,
+  decodePathGrant,
   decodePrincipal,
+  decodeSession,
   edgeListWireSchema,
+  inviteListWireSchema,
+  pathGrantListWireSchema,
+  pathGrantWireSchema,
+  registeredPrincipalWireSchema,
+  sessionListWireSchema,
   eventAckWireSchema,
   eventPageWireSchema,
   facetChangeWireSchema,
@@ -33,6 +45,23 @@ import {
   workflowListWireSchema,
   workflowSchema,
   type AddFacetValuesInput,
+  type changePasswordInputSchema,
+  type createInviteInputSchema,
+  type AuthSession,
+  type AuthSessionWire,
+  type AuthStatus,
+  type CreatePathGrantInput,
+  type CreatedInvite,
+  type Invite,
+  type InviteStatus,
+  type LoginInput,
+  type LogoutInput,
+  type PathGrant,
+  type PrincipalRole,
+  type RegisterInput,
+  type Session,
+  type SetPrincipalDisabledInput,
+  type SetPrincipalRoleInput,
   type CreateEdgeInput,
   type CreateFacetKeyInput,
   type CreateNodeInput,
@@ -345,9 +374,202 @@ export class LatticeClient {
     },
 
     /** The directory, for an assignee picker. Disabled principals included; filter them yourself. */
-    list: async (): Promise<Principal[]> => {
-      const response = await this.http.request('GET', '/principals', principalListWireSchema);
+    list: async (
+      options: { includeDisabled?: boolean; role?: PrincipalRole } = {},
+    ): Promise<Principal[]> => {
+      const response = await this.http.request('GET', '/principals', principalListWireSchema, {
+        query: { includeDisabled: options.includeDisabled, role: options.role },
+      });
       return response.data.principals.map(decodePrincipal);
+    },
+
+    /** Admin. Refused if it would remove the last admin — there is no other way back in. */
+    setRole: async (input: SetPrincipalRoleInput, options?: RequestOptions): Promise<Principal> => {
+      const response = await this.http.request('POST', '/principals/role', principalWireSchema, {
+        body: input,
+        ...(options === undefined ? {} : { options }),
+      });
+      return decodePrincipal(response.data);
+    },
+
+    /** Admin. Disabling revokes every live session for that account in the same transaction. */
+    setDisabled: async (
+      input: SetPrincipalDisabledInput,
+      options?: RequestOptions,
+    ): Promise<Principal> => {
+      const response = await this.http.request(
+        'POST',
+        '/principals/disabled',
+        principalWireSchema,
+        { body: input, ...(options === undefined ? {} : { options }) },
+      );
+      return decodePrincipal(response.data);
+    },
+  };
+
+  // -------------------------------------------------------------------------
+  // Auth
+  // -------------------------------------------------------------------------
+
+  /**
+   * Sign in, sign out, and manage your own account.
+   *
+   * The session token is never visible here. It arrives as an httpOnly cookie, which a browser
+   * stores itself and a Node process stores in `HttpClient`'s small jar — either way nothing in
+   * this file ever holds the secret, which is the point of a cookie over a bearer token.
+   *
+   * `api_token` bearer credentials are untouched and still work everywhere: `setToken()` and
+   * these methods are two doors into the same API, not alternatives.
+   */
+  readonly auth = {
+    /**
+     * What a sign-in screen needs before anybody has signed in. Unauthenticated.
+     *
+     * `instanceClaimed: false` means `register()` needs no invite token and will produce an
+     * admin. Deliberately not "does this handle exist" — that would be an enumeration oracle.
+     */
+    status: async (): Promise<AuthStatus> => {
+      const response = await this.http.request('GET', '/auth/status', authStatusSchema);
+      return response.data;
+    },
+
+    register: async (
+      input: RegisterInput,
+      options?: RequestOptions,
+    ): Promise<{ principal: Principal; claimedInstance: boolean; eventSeq: bigint }> => {
+      const response = await this.http.request(
+        'POST',
+        '/auth/register',
+        registeredPrincipalWireSchema,
+        { body: input, ...(options === undefined ? {} : { options }) },
+      );
+      return {
+        principal: decodePrincipal(response.data.principal),
+        claimedInstance: response.data.claimedInstance,
+        eventSeq: BigInt(response.data.eventSeq),
+      };
+    },
+
+    login: async (input: LoginInput): Promise<AuthSession> => {
+      const response = await this.http.request('POST', '/auth/login', authSessionWireSchema, {
+        body: input,
+      });
+      return decodeAuthSession(response.data);
+    },
+
+    /** `everywhere: true` revokes every live session for this principal. */
+    logout: async (input: Partial<LogoutInput> = {}): Promise<{ revoked: number }> => {
+      const response = await this.http.request('POST', '/auth/logout', logoutResultSchema, {
+        body: { everywhere: input.everywhere ?? false },
+      });
+      this.http.clearCookies();
+      return response.data;
+    },
+
+    /** Who you are and on what. `session` is null for a bearer token and in dev mode. */
+    session: async (): Promise<AuthSession> => {
+      const response = await this.http.request('GET', '/auth/session', authSessionWireSchema);
+      return decodeAuthSession(response.data);
+    },
+
+    sessions: async (): Promise<{ sessions: Session[]; currentSessionId: string | null }> => {
+      const response = await this.http.request('GET', '/auth/sessions', sessionListWireSchema);
+      return {
+        sessions: response.data.sessions.map(decodeSession),
+        currentSessionId: response.data.currentSessionId,
+      };
+    },
+
+    revokeSession: async (id: string, options?: RequestOptions): Promise<{ revoked: boolean }> => {
+      const response = await this.http.request(
+        'DELETE',
+        `/auth/sessions/${encodeURIComponent(id)}`,
+        revokeSessionResultSchema,
+        options === undefined ? {} : { options },
+      );
+      return response.data;
+    },
+
+    changePassword: async (input: ChangePasswordArgs): Promise<{ sessionsRevoked: number }> => {
+      const response = await this.http.request(
+        'POST',
+        '/auth/password',
+        changePasswordResultSchema,
+        { body: input },
+      );
+      return response.data;
+    },
+  };
+
+  // -------------------------------------------------------------------------
+  // Invites and grants — admin
+  // -------------------------------------------------------------------------
+
+  readonly invites = {
+    /**
+     * Mint one. The returned `token` is the only copy: hand it over out of band.
+     *
+     * There is no second way to read it, by design — `Invite` has no token field, so no list or
+     * get could ever grow one.
+     */
+    create: async (input: CreateInviteArgs, options?: RequestOptions): Promise<CreatedInvite> => {
+      const response = await this.http.request('POST', '/invites', createdInviteWireSchema, {
+        body: input,
+        ...(options === undefined ? {} : { options }),
+      });
+      return {
+        invite: decodeInvite(response.data.invite),
+        token: response.data.token,
+        eventSeq: BigInt(response.data.eventSeq),
+      };
+    },
+
+    list: async (options: { status?: InviteStatus } = {}): Promise<Invite[]> => {
+      const response = await this.http.request('GET', '/invites', inviteListWireSchema, {
+        query: { status: options.status },
+      });
+      return response.data.invites.map(decodeInvite);
+    },
+
+    revoke: async (id: string, options?: RequestOptions): Promise<{ eventSeq: bigint }> => {
+      const response = await this.http.request('POST', '/invites/revoke', eventAckWireSchema, {
+        body: { id },
+        ...(options === undefined ? {} : { options }),
+      });
+      return { eventSeq: BigInt(response.data.eventSeq) };
+    },
+  };
+
+  /**
+   * Per-subtree grants: the only thing that widens what a contractor may change.
+   *
+   * Additive only. There is no deny grant and `read` is not grantable, because everyone
+   * authenticated reads everything — see `packages/core/src/authorize.ts`.
+   */
+  readonly grants = {
+    create: async (input: CreatePathGrantInput, options?: RequestOptions): Promise<PathGrant> => {
+      const response = await this.http.request('POST', '/grants', pathGrantWireSchema, {
+        body: input,
+        ...(options === undefined ? {} : { options }),
+      });
+      return decodePathGrant(response.data);
+    },
+
+    list: async (
+      options: { principalId?: string; includeRevoked?: boolean } = {},
+    ): Promise<PathGrant[]> => {
+      const response = await this.http.request('GET', '/grants', pathGrantListWireSchema, {
+        query: { principalId: options.principalId, includeRevoked: options.includeRevoked },
+      });
+      return response.data.grants.map(decodePathGrant);
+    },
+
+    revoke: async (id: string, options?: RequestOptions): Promise<{ eventSeq: bigint }> => {
+      const response = await this.http.request('POST', '/grants/revoke', eventAckWireSchema, {
+        body: { id },
+        ...(options === undefined ? {} : { options }),
+      });
+      return { eventSeq: BigInt(response.data.eventSeq) };
     },
   };
 
@@ -661,6 +883,35 @@ function decodeMove(wire: {
     toPath: wire.toPath,
     rewritten: wire.rewritten,
     eventSeq: BigInt(wire.eventSeq),
+  };
+}
+
+/**
+ * Two argument types taken as a schema's INPUT rather than its output.
+ *
+ * `CreateInviteInput` and `ChangePasswordInput` are `z.infer`, which is the shape AFTER Zod
+ * applies defaults — so a caller would have to pass `expiresInDays` and `revokeOtherSessions`
+ * explicitly to satisfy the type, which is precisely what having a default is supposed to avoid.
+ * `z.input` is the shape a caller actually writes.
+ */
+type CreateInviteArgs = z.input<typeof createInviteInputSchema>;
+type ChangePasswordArgs = z.input<typeof changePasswordInputSchema>;
+
+/**
+ * Three response shapes that exist only as a route's return value.
+ *
+ * They are declared here rather than in `@lattice/schema` because nothing decodes them — no
+ * `Date`, no `bigint`, no domain object — so a wire schema and a codec pair would be two more
+ * names for `{ revoked: number }`. Anything a client has to decode lives in the schema package.
+ */
+const logoutResultSchema = z.object({ revoked: z.number().int().min(0) });
+const revokeSessionResultSchema = z.object({ revoked: z.boolean() });
+const changePasswordResultSchema = z.object({ sessionsRevoked: z.number().int().min(0) });
+
+function decodeAuthSession(wire: AuthSessionWire): AuthSession {
+  return {
+    principal: decodePrincipal(wire.principal),
+    session: wire.session === null ? null : decodeSession(wire.session),
   };
 }
 

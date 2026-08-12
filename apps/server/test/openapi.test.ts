@@ -59,7 +59,7 @@ describe('openapi', () => {
     const document = h.server.openApiDocument();
     const paths = document['paths'] as Record<string, Record<string, { security?: unknown[] }>>;
 
-    expect(paths['/nodes']!['post']!.security).toEqual([{ bearerAuth: [] }]);
+    expect(paths['/nodes']!['post']!.security).toEqual([{ bearerAuth: [] }, { sessionCookie: [] }]);
     expect(paths['/health']!['get']!.security).toBeUndefined();
   });
 

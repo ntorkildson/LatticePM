@@ -1,6 +1,6 @@
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { principal, type Executor } from '@lattice/db';
-import type { Principal, PrincipalKind } from '@lattice/schema';
+import type { Principal, PrincipalKind, PrincipalRole } from '@lattice/schema';
 import { NotFoundError } from './errors.js';
 
 /**
@@ -34,8 +34,25 @@ function toPrincipal(row: typeof principal.$inferSelect): Principal {
  * a node assigned to someone who has since left still has to show who that was — a client that
  * wants only assignable people filters on `disabledAt`.
  */
-export async function listPrincipals(exec: Executor): Promise<Principal[]> {
-  const rows = await exec.select().from(principal).orderBy(principal.handle);
+export interface ListPrincipalsOptions {
+  /** Defaults to true, for the reason in the doc comment above. */
+  includeDisabled?: boolean;
+  role?: PrincipalRole;
+}
+
+export async function listPrincipals(
+  exec: Executor,
+  options: ListPrincipalsOptions = {},
+): Promise<Principal[]> {
+  const conditions = [];
+  if (options.includeDisabled === false) conditions.push(isNull(principal.disabledAt));
+  if (options.role !== undefined) conditions.push(eq(principal.role, options.role));
+
+  const rows = await exec
+    .select()
+    .from(principal)
+    .where(conditions.length === 0 ? undefined : and(...conditions))
+    .orderBy(principal.handle);
   return rows.map(toPrincipal);
 }
 
@@ -51,13 +68,26 @@ export async function getPrincipalByHandle(exec: Executor, handle: string): Prom
   return toPrincipal(row);
 }
 
+/**
+ * `role` is optional and defaults to the column default, `member`.
+ *
+ * It is an argument rather than always `member` because two callers legitimately know better at
+ * insert time: registration, where the role comes from the invite or from claiming the instance,
+ * and the template applier, which creates workflows and node kinds and therefore has to be an
+ * admin. Everything else should leave it alone and let an admin set it deliberately.
+ */
 export async function createPrincipal(
   exec: Executor,
-  input: { kind: PrincipalKind; handle: string; displayName: string },
+  input: { kind: PrincipalKind; handle: string; displayName: string; role?: PrincipalRole },
 ): Promise<Principal> {
   const [row] = await exec
     .insert(principal)
-    .values({ kind: input.kind, handle: input.handle, displayName: input.displayName })
+    .values({
+      kind: input.kind,
+      handle: input.handle,
+      displayName: input.displayName,
+      ...(input.role === undefined ? {} : { role: input.role }),
+    })
     .returning();
   if (!row) throw new Error('principal insert returned no row');
   return toPrincipal(row);
@@ -66,14 +96,24 @@ export async function createPrincipal(
 /** Idempotent create-or-fetch, for seeds, templates, and integration bootstrap. */
 export async function ensurePrincipal(
   exec: Executor,
-  input: { kind: PrincipalKind; handle: string; displayName: string },
+  input: { kind: PrincipalKind; handle: string; displayName: string; role?: PrincipalRole },
 ): Promise<Principal> {
   const [row] = await exec
     .insert(principal)
-    .values({ kind: input.kind, handle: input.handle, displayName: input.displayName })
+    .values({
+      kind: input.kind,
+      handle: input.handle,
+      displayName: input.displayName,
+      ...(input.role === undefined ? {} : { role: input.role }),
+    })
     .onConflictDoUpdate({
       target: principal.handle,
-      set: { displayName: sql`excluded.display_name` },
+      set: {
+        displayName: sql`excluded.display_name`,
+        // Only when the caller asked for one. An `ensurePrincipal` that silently reset a role to
+        // `member` on every boot would quietly undo an admin's decision.
+        ...(input.role === undefined ? {} : { role: sql`excluded.role` }),
+      },
     })
     .returning();
   if (!row) throw new Error('principal upsert returned no row');

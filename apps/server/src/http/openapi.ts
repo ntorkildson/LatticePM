@@ -147,7 +147,13 @@ export function buildOpenApiDocument(
     }
     operation['responses'] = responses;
 
-    if (spec.isPublic !== true) operation['security'] = [{ bearerAuth: [] }];
+    // Two schemes, listed as alternatives (an array of requirement objects is an OR): a bearer
+    // `api_token`, or the session cookie a browser gets from signing in. Both are valid at every
+    // authenticated route, which is the whole point of adding sessions as a second credential
+    // rather than as a replacement.
+    if (spec.isPublic !== true) {
+      operation['security'] = [{ bearerAuth: [] }, { sessionCookie: [] }];
+    }
 
     paths[path] = { ...(paths[path] ?? {}), [spec.method.toLowerCase()]: operation };
   }
@@ -171,6 +177,13 @@ export function buildOpenApiDocument(
           description:
             'A scoped API token (§7.5). `/ws` additionally accepts `?token=` because a browser WebSocket cannot set headers.',
         },
+        sessionCookie: {
+          type: 'apiKey',
+          in: 'cookie',
+          name: 'lattice_session',
+          description:
+            'An httpOnly, SameSite=Lax session cookie, set by `POST /auth/login` and `POST /auth/register`. A browser attaches it automatically, including to the `/ws` upgrade; no client code ever reads it.',
+        },
       },
     },
     tags: [
@@ -182,6 +195,9 @@ export function buildOpenApiDocument(
       { name: 'events', description: 'The cursored change feed.' },
       { name: 'search', description: 'Query language of §6.4.' },
       { name: 'system', description: 'Health, readiness, and this document.' },
+      { name: 'auth', description: 'Registration, sessions, passwords, and invites.' },
+      { name: 'principals', description: 'Who exists, their roles, and their availability.' },
+      { name: 'grants', description: 'Per-subtree grants: what widens a contractor.' },
     ],
   };
 }

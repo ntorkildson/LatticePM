@@ -1,5 +1,6 @@
-import type { Node, Principal } from '@lattice/schema';
+import type { GrantableAction, Node, Principal, PrincipalRole } from '@lattice/schema';
 import { ForbiddenError } from './errors.js';
+import { isAtOrBelow } from './paths.js';
 
 /**
  * THE PERMISSION SEAM.
@@ -7,28 +8,59 @@ import { ForbiddenError } from './errors.js';
  * This file is the only place permission logic will ever live. Every mutating and reading method
  * in this package calls `authorize` before it touches a row; nothing else in the codebase — no
  * route handler, no MCP tool, no CLI command, no client — is permitted to decide whether an
- * action is allowed. When the studio needs a real model, it is written here and everything picks
- * it up at once. The point of the seam is that there is no second place to forget.
+ * action is allowed. The point of the seam is that there is no second place to forget.
  *
- * What the current policy is, and why it is this thin:
+ * WHAT THE POLICY IS, AND THE ONE THING THAT MUST SURVIVE EVERY FUTURE EDIT
  *
- *   Everyone authenticated can read everything, and in M1 everyone authenticated can write
- *   everything. The studio is three people plus contractors, and contractors get full read for
- *   now. A permission model that hides parts of the tree from teammates costs more in confusion
- *   than it could possibly protect (§7.5).
+ *   read is not restricted. Not for members, not for contractors, not ever by a path grant.
+ *   The studio is a handful of people plus contractors, and a permission model that hides parts
+ *   of the tree from teammates costs more in confusion than it could possibly protect (§7.5).
+ *   `GRANTABLE_ACTIONS` in @lattice/schema deliberately has no `read` entry, so there is not even
+ *   a shape in which a "read-only subtree" could be expressed. That is intentional.
  *
- *   The job of this system, when it grows teeth, is to stop an agent from reorganising the art
- *   pipeline when it was asked to fix an inventory bug. It is not to stop a colleague from
- *   reading a design doc. That distinction should survive every future edit to this file.
+ *   The job of this system is to stop an agent — or a contractor hired for the audio pass — from
+ *   reorganising the art pipeline. It is not to stop a colleague from reading a design doc.
  *
- * The one thing enforced today is authentication: a missing or disabled principal is denied.
- * A disabled contractor's token going quiet is the single access-control behaviour the studio
- * actually needs on day one.
+ * THE MATRIX (M2). Denied first: a disabled principal is refused every action, which is the one
+ * rule M1 already enforced and is enforced twice — here, and at the door in `verifyToken` /
+ * `verifySession`. Then:
  *
- * Where this goes next, when it goes anywhere: token scopes as described in §7.5 — a path prefix
- * plus a coarse capability set (`read`, `write`, `post`, `assign`, `admin`). The `node` argument
- * is already threaded through every call site for exactly that reason, so adding prefix matching
- * is a change to this function and nothing else.
+ *              read   write            post   assign           admin
+ *   admin      yes    yes              yes    yes              yes
+ *   member     yes    yes              yes    yes              NO
+ *   contractor yes    only in a grant  yes    only in a grant  NO
+ *
+ *   `post` is wide open on purpose. A contractor who can see a node and cannot say anything
+ *   about it is a contractor who mails you instead, and the reason the node is in the state it
+ *   is stops being in the system. Saying `#Game.Audio` rides on `post` for the same reason.
+ *
+ *   `admin` is refused to members and contractors outright rather than by grant lookup, even
+ *   though `GRANTABLE_ACTIONS` admits `admin`. Every `admin` call site in this package passes
+ *   `node: null` — the registry, invites, roles, disabling people, issuing grants are all
+ *   instance-wide — and `null` means "the whole tree", which no subtree grant covers. A grant
+ *   carrying `admin` is therefore inert today; the honest thing is to refuse it here rather than
+ *   to let a reader believe a path-scoped admin exists. If a genuinely node-scoped
+ *   administrative operation ever lands, this is the branch it plugs into.
+ *
+ * `node === null` MEANS "THE WHOLE TREE", NOT "NO RESTRICTION". Creating a root, listing the
+ * event feed, and reading the corpus all pass null, and a contractor's grant covers a subtree, so
+ * null is exactly the case a grant cannot satisfy. Getting this backwards would make every
+ * unscoped operation the widest hole in the system.
+ *
+ * HOW GRANTS GET HERE, AND WHY THEY ARE AN ARGUMENT AND NOT A QUERY
+ *
+ *   `Authorizer` is synchronous and is called at 35 sites inside this package, most of them in
+ *   the middle of a transaction. Making it async would put an `await` — and a round trip — on
+ *   every read and write in the service, to serve one role's write path. So the grants are
+ *   *bound* into the authorizer instead: `LatticeService` loads the calling principal's live
+ *   grants ONCE while it builds an `OperationContext` and closes over them with `rolePolicy()`.
+ *   One query per operation, not per check, and only for contractors — an admin or a member's
+ *   decision does not read a grant, so `loadLiveGrants` is never called for them.
+ *
+ *   The consequence to know about: a decision is made against the grants as they were at the
+ *   start of the operation. A grant revoked mid-transaction is honoured on the next call, not
+ *   this one. That is the same staleness window a per-check query would have — it would just be
+ *   narrower and cost 35 times more — and it is bounded by one operation.
  */
 
 /**
@@ -82,12 +114,127 @@ export type Authorizer = (
 const ALLOW_ALL_AUTHENTICATED_REASON =
   'M1 policy: all authenticated principals have full read and write. See packages/core/src/authorize.ts.';
 
+/**
+ * The M1 policy, kept because it is still the right answer for some callers.
+ *
+ * No longer the production default — `LatticeService` builds `rolePolicy()` now. It stays
+ * exported because a test that wants "authentication only, no roles" should say so with a name
+ * rather than by hand-rolling a second copy of the disabled check, and because a single-operator
+ * deployment that has not invited anybody has nothing for roles to distinguish.
+ */
 export const allowAllAuthenticated: Authorizer = (principal, _action, _node) => {
   if (principal.disabledAt !== null) {
     return { allowed: false, reason: `principal ${principal.handle} is disabled` };
   }
   return { allowed: true, reason: ALLOW_ALL_AUTHENTICATED_REASON };
 };
+
+/**
+ * One live `path_grant` row, reduced to the three fields a decision reads.
+ *
+ * `path` is what the containment check compares — the same `<@` semantics as the GiST index, in
+ * JS, via `isAtOrBelow`. `nodeId` is what the grant *means* and is carried so a denial can name
+ * the subtree; `moveNode` repairs `path` from `nodeId` after a subtree moves, which is why the
+ * cheap field is safe to check against.
+ */
+export interface LiveGrant {
+  readonly id: string;
+  readonly nodeId: string;
+  readonly path: string;
+  readonly actions: readonly GrantableAction[];
+}
+
+/** Actions a grant can carry, i.e. everything but `read`. Mirrors `GRANTABLE_ACTIONS`. */
+function isGrantable(action: Action): action is GrantableAction {
+  return action !== 'read';
+}
+
+function grantCovering(
+  grants: readonly LiveGrant[],
+  action: GrantableAction,
+  node: Node,
+): LiveGrant | null {
+  for (const grant of grants) {
+    if (grant.actions.includes(action) && isAtOrBelow(node.path, grant.path)) return grant;
+  }
+  return null;
+}
+
+/**
+ * The real policy, bound to one principal's live grants.
+ *
+ * Built per `OperationContext`, never module-level, because the grants it closes over belong to
+ * one principal and one moment. Pass `[]` for a role that cannot have grants apply — which is
+ * every role but `contractor`, and `LatticeService` skips the query for those.
+ *
+ * Every denial names the role, the verb, and — for a contractor — whether the problem was that
+ * no grant covers this node or that no grant carries this verb. A denial a person cannot act on
+ * produces a support message instead of a grant request.
+ */
+export function rolePolicy(grants: readonly LiveGrant[] = []): Authorizer {
+  return (principal, action, node) => {
+    if (principal.disabledAt !== null) {
+      return { allowed: false, reason: `principal ${principal.handle} is disabled` };
+    }
+
+    const role: PrincipalRole = principal.role;
+
+    if (role === 'admin') {
+      return { allowed: true, reason: `${principal.handle} is an admin` };
+    }
+
+    if (action === 'read') {
+      // Unconditional, for every role. See the header: this is the design, not an oversight.
+      return { allowed: true, reason: 'read is open to every authenticated principal' };
+    }
+
+    if (action === 'admin') {
+      return {
+        allowed: false,
+        reason: `${principal.handle} is a ${role}; administrative actions (the registry, invites, roles, grants) require the admin role`,
+      };
+    }
+
+    if (role === 'member') {
+      return { allowed: true, reason: `${principal.handle} is a member` };
+    }
+
+    // Contractor. `post` is everywhere; `write` and `assign` need a grant over this node.
+    if (action === 'post') {
+      return { allowed: true, reason: 'posting is open to every authenticated principal' };
+    }
+
+    if (node === null) {
+      return {
+        allowed: false,
+        reason: `${principal.handle} is a contractor and ${action} was requested over the whole tree, which no path grant covers`,
+      };
+    }
+
+    if (!isGrantable(action)) {
+      // Unreachable: `read` returned above and `Action` has no other non-grantable member. The
+      // branch exists so that adding a verb to `Action` fails here rather than falling through
+      // to an allow.
+      return { allowed: false, reason: `${action} is not a grantable action` };
+    }
+
+    const covering = grantCovering(grants, action, node);
+    if (covering !== null) {
+      return {
+        allowed: true,
+        reason: `${principal.handle} holds a ${action} grant on '${covering.path}'`,
+      };
+    }
+
+    return {
+      allowed: false,
+      reason:
+        grants.length === 0
+          ? `${principal.handle} is a contractor with no path grants, so ${action} on '${node.path}' is not permitted`
+          : `${principal.handle} is a contractor and none of their path grants covers ${action} on '${node.path}'`,
+    };
+  };
+}
 
 /** Throws `ForbiddenError` when the decision is a denial. */
 export function assertAuthorized(

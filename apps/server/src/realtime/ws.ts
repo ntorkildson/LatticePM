@@ -9,6 +9,7 @@ import {
   type WsSubscribeFrame,
 } from '@lattice/schema';
 import { extractBearer } from '../auth.js';
+import { extractSessionCookie } from '../session-cookie.js';
 import { formatZodError } from '../errors.js';
 import type { AppDeps } from '../deps.js';
 import { buildDeltaEntriesForSeqs, type DeltaEntry } from '../search/corpus.js';
@@ -540,9 +541,11 @@ export class WebSocketHub {
 /**
  * Register `/ws`.
  *
- * Authentication accepts `Authorization: Bearer` and `?token=`. The query parameter exists
- * because the browser WebSocket API cannot set headers — there is no way around it that does not
- * involve a subprotocol hack — and it is accepted *only* here, never on an HTTP route.
+ * Authentication accepts `Authorization: Bearer`, `?token=`, and — since M2 — the session cookie.
+ * The query parameter exists because the browser WebSocket API cannot set headers; a cookie needs
+ * no such excuse, because the browser attaches it to the upgrade request itself, which is what
+ * finally makes `?token=` unnecessary for a signed-in web client. It is still accepted *only*
+ * here, never on an HTTP route.
  */
 export function registerWebSocket(app: FastifyInstance, deps: AppDeps): WebSocketHub {
   const hub = new WebSocketHub(deps);
@@ -552,26 +555,28 @@ export function registerWebSocket(app: FastifyInstance, deps: AppDeps): WebSocke
     const queryToken = typeof query?.['token'] === 'string' ? (query['token'] as string) : null;
     const credential = extractBearer(request.headers.authorization) ?? queryToken;
 
-    void deps.authenticator.authenticate(credential).then(
-      async (principal) => {
-        await hub.attach(socket, principal);
-      },
-      (error: unknown) => {
-        const message = error instanceof Error ? error.message : 'authentication failed';
-        if (socket.readyState === socket.OPEN) {
-          socket.send(
-            JSON.stringify({
-              type: 'error',
-              code: 'unauthenticated',
-              message,
-            } satisfies WsServerFrame),
-          );
-        }
-        // 4401: application-defined, mirroring HTTP 401. The RFC reserves 4000-4999 for exactly
-        // this, and a client needs to tell "bad credential, do not retry" from a network drop.
-        socket.close(4401, 'unauthenticated');
-      },
-    );
+    void deps.authenticator
+      .authenticate({ bearer: credential, sessionToken: extractSessionCookie(request) })
+      .then(
+        async ({ principal }) => {
+          await hub.attach(socket, principal);
+        },
+        (error: unknown) => {
+          const message = error instanceof Error ? error.message : 'authentication failed';
+          if (socket.readyState === socket.OPEN) {
+            socket.send(
+              JSON.stringify({
+                type: 'error',
+                code: 'unauthenticated',
+                message,
+              } satisfies WsServerFrame),
+            );
+          }
+          // 4401: application-defined, mirroring HTTP 401. The RFC reserves 4000-4999 for exactly
+          // this, and a client needs to tell "bad credential, do not retry" from a network drop.
+          socket.close(4401, 'unauthenticated');
+        },
+      );
   });
 
   app.addHook('onClose', async () => {

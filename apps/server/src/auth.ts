@@ -1,20 +1,32 @@
 import { eq } from 'drizzle-orm';
 import { principal, type Database } from '@lattice/db';
-import { ensurePrincipal, verifyToken } from '@lattice/core';
-import type { Principal, PrincipalKind } from '@lattice/schema';
+import { ensurePrincipal, verifySession, verifyToken } from '@lattice/core';
+import type { Principal, PrincipalKind, Session } from '@lattice/schema';
 import { UnauthenticatedError } from './errors.js';
 import type { ServerConfig } from './config.js';
 
 /**
- * Bearer tokens.
+ * The door: two credentials, one decision, no policy.
  *
- * What is left in this file is the part that is genuinely HTTP: pulling a credential out of an
- * `Authorization` header, and turning a refusal into this adapter's `UnauthenticatedError`.
- * Minting, hashing, and verifying moved to `packages/core/src/tokens.ts` when `apps/mcp` landed
- * and needed the same three things — one credential, one implementation, and no way for the two
- * adapters to disagree about which tokens are valid.
+ * What is genuinely HTTP lives here — pulling a secret out of an `Authorization` header or a
+ * cookie, and turning a refusal into this adapter's `UnauthenticatedError`. Hashing, expiry, and
+ * revocation live in `packages/core` (`tokens.ts` and `sessions.ts`), shared with `apps/mcp`, so
+ * there is no way for two adapters to disagree about which credentials are valid.
  *
- * This file still never decides what a principal may *do*. That is `authorize()` in
+ * TWO CREDENTIAL TYPES AT THE SAME DOOR, AND THE ORDER MATTERS.
+ *
+ *   `Authorization: Bearer lat_…`  an `api_token`. The CLI, the MCP server, and every script
+ *                                  since M1 use this, and NOTHING about it changed in M2. A
+ *                                  session is an additional way in, not a replacement.
+ *   `Cookie: lattice_session=lts_…` a `session` row. What a browser gets from signing in, and
+ *                                  the only credential a browser holds that a script cannot read.
+ *
+ * The header wins when both are present. A bearer token is attached deliberately by the caller,
+ * a cookie is attached ambiently by the browser, and when the two disagree the deliberate one is
+ * the one that expresses an intent. It also means an operator debugging with `curl` in a browser
+ * profile that happens to hold a cookie gets the identity they typed.
+ *
+ * This file still never decides what a principal may DO. That is `authorize()` in
  * `packages/core/src/authorize.ts`, called by every service method regardless of adapter.
  */
 
@@ -25,33 +37,69 @@ export function extractBearer(authorization: string | undefined): string | null 
   return match?.[1]?.trim() ?? null;
 }
 
+/** What the transport found. Either or both may be null; the authenticator sorts it out. */
+export interface PresentedCredentials {
+  bearer: string | null;
+  sessionToken: string | null;
+}
+
+/**
+ * Who is calling, and on what.
+ *
+ * `session` is null for a bearer token and for dev mode, which is why `authSessionSchema` in
+ * @lattice/schema makes it nullable: a client that assumed a session existed would break the two
+ * surfaces that have worked since M1.
+ */
+export interface AuthenticatedCaller {
+  principal: Principal;
+  session: Session | null;
+}
+
 export interface Authenticator {
-  /** Resolve a principal from a credential, or throw `UnauthenticatedError`. */
-  authenticate(credential: string | null): Promise<Principal>;
+  /** Resolve a caller from what was presented, or throw `UnauthenticatedError`. */
+  authenticate(credentials: PresentedCredentials): Promise<AuthenticatedCaller>;
 }
 
 export function createAuthenticator(db: Database, config: ServerConfig): Authenticator {
   return {
-    async authenticate(credential: string | null): Promise<Principal> {
-      if (credential === null || credential === '') {
-        if (config.authMode === 'dev') {
-          return devPrincipal(db, config.devPrincipal);
+    async authenticate(credentials: PresentedCredentials): Promise<AuthenticatedCaller> {
+      const bearer = credentials.bearer;
+      if (bearer !== null && bearer !== '') {
+        const verified = await verifyToken(db, bearer);
+        if (!verified.ok) {
+          if (verified.reason === 'disabled') {
+            throw new UnauthenticatedError(`principal '${verified.principal.handle}' is disabled`, {
+              principalId: verified.principal.id,
+            });
+          }
+          throw new UnauthenticatedError('token is unknown, revoked, or expired');
         }
-        throw new UnauthenticatedError(
-          'missing bearer token: send `Authorization: Bearer <token>`',
-        );
+        return { principal: verified.principal, session: null };
       }
 
-      const verified = await verifyToken(db, credential);
-      if (!verified.ok) {
-        if (verified.reason === 'disabled') {
-          throw new UnauthenticatedError(`principal '${verified.principal.handle}' is disabled`, {
-            principalId: verified.principal.id,
-          });
+      const sessionToken = credentials.sessionToken;
+      if (sessionToken !== null && sessionToken !== '') {
+        const verified = await verifySession(db, sessionToken);
+        if (!verified.ok) {
+          if (verified.reason === 'disabled') {
+            throw new UnauthenticatedError(`principal '${verified.principal.handle}' is disabled`, {
+              principalId: verified.principal.id,
+            });
+          }
+          // The cookie is stale. The adapter clears it on the way out — see `route.ts` — so a
+          // browser does not present the same dead secret on every request forever.
+          throw new UnauthenticatedError('session is unknown, revoked, or expired');
         }
-        throw new UnauthenticatedError('token is unknown, revoked, or expired');
+        return { principal: verified.principal, session: verified.session };
       }
-      return verified.principal;
+
+      if (config.authMode === 'dev') {
+        return { principal: await devPrincipal(db, config.devPrincipal), session: null };
+      }
+
+      throw new UnauthenticatedError(
+        'no credential: sign in for a session cookie, or send `Authorization: Bearer <token>`',
+      );
     },
   };
 }
@@ -59,9 +107,21 @@ export function createAuthenticator(db: Database, config: ServerConfig): Authent
 /**
  * The dev-mode principal, created on demand.
  *
- * Only reachable when `LATTICE_AUTH_MODE=dev`. It is an ordinary principal with an ordinary
- * handle, so anything it writes is attributed to it and is visible as such in the event log —
- * a dev-mode write is not anonymous.
+ * WHY THIS STILL EXISTS AFTER M2 GAVE THE SYSTEM REAL SIGN-IN. Three surfaces have a dev door —
+ * this one, `apps/mcp/src/auth.ts`, and the web client's "continue without a token" — and
+ * `authStatusSchema.devMode` exists so a client can say out loud which mode it is talking to.
+ * Removing only this one would leave the escape hatch present in two of three surfaces while
+ * breaking the third's local loop, which is a worse outcome than one hatch that cannot be opened
+ * where it matters. So the hatch stays and `loadConfig` REFUSES TO START with it under
+ * `NODE_ENV=production`. There is now also an honest alternative for anybody who wants one: a
+ * fresh instance's first `POST /auth/register` needs no invite, makes a real admin, and returns
+ * a real session.
+ *
+ * It is an ADMIN, and deliberately so: the dev loop applies templates and edits the registry,
+ * which are `admin` actions under the M2 policy, and a dev principal that cannot do them would
+ * only push people to set the role by hand and forget they had. Dev mode is a shortcut past
+ * authentication, not past attribution — every write is still recorded against this principal in
+ * the event log, under a handle that says what it is.
  */
 async function devPrincipal(db: Database, handle: string): Promise<Principal> {
   const [existing] = await db.select().from(principal).where(eq(principal.handle, handle)).limit(1);
@@ -80,5 +140,6 @@ async function devPrincipal(db: Database, handle: string): Promise<Principal> {
     kind: 'human' satisfies PrincipalKind,
     handle,
     displayName: `${handle} (dev mode)`,
+    role: 'admin',
   });
 }
