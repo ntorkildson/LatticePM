@@ -97,7 +97,11 @@ interface Stub {
   };
 }
 
-function stubClient(tree: Record<string, SubtreeEntry[]>, roots: Node[]): Stub {
+function stubClient(
+  tree: Record<string, SubtreeEntry[]>,
+  roots: Node[],
+  pending: { nodeId: string; targetPath: string }[] = [],
+): Stub {
   const created = node('New', { parentId: fixtureId('Game'), path: 'Game.New', title: 'New' });
   const calls = {
     create: vi.fn().mockResolvedValue({ node: created, channelId: created.id, eventSeq: 2n }),
@@ -127,6 +131,8 @@ function stubClient(tree: Record<string, SubtreeEntry[]>, roots: Node[]): Stub {
       move: calls.move,
     },
     workflows: { list: () => Promise.resolve([WORKFLOW]) },
+    chat: { unread: () => Promise.resolve([]) },
+    proposals: { list: () => Promise.resolve(pending) },
     nodeKinds: {
       list: () =>
         Promise.resolve([
@@ -154,7 +160,7 @@ const AUDIO = node('Audio', {
   sortKey: 'w',
 });
 
-function setup(): Stub {
+function setup(pending: { nodeId: string; targetPath: string }[] = []): Stub {
   const stub = stubClient(
     {
       [GAME.id]: [
@@ -164,6 +170,7 @@ function setup(): Stub {
       ],
     },
     [GAME],
+    pending,
   );
   renderWithLattice(<TreeView includeArchived={false} />, {
     context: { client: stub.client },
@@ -172,6 +179,38 @@ function setup(): Stub {
 }
 
 describe('TreeView', () => {
+  /**
+   * A proposal is visible outside the node page, on the spine.
+   *
+   * The badge on a *collapsed* root is the one that matters: most of the tree is shut most of the
+   * time, and a decision waiting six levels down that nobody can see is the gate quietly turning
+   * into a way to make agents useless.
+   */
+  it('badges a collapsed branch with the proposals waiting somewhere below it', async () => {
+    setup([{ nodeId: AUDIO.id, targetPath: 'Game.Audio' }]);
+    const row = await screen.findByTestId('tree-row');
+
+    const below = await within(row).findByTestId('row-proposals-below');
+    expect(below).toHaveTextContent('1');
+    expect(below).toHaveAttribute('title', expect.stringContaining('below this one'));
+    // Not its own: `Game` has nothing waiting on `Game`.
+    expect(within(row).queryByTestId('row-proposals')).toBeNull();
+  });
+
+  it('moves the badge onto the row it belongs to once the branch is open', async () => {
+    const user = userEvent.setup();
+    setup([{ nodeId: AUDIO.id, targetPath: 'Game.Audio' }]);
+    await screen.findByTestId('tree-row');
+    await user.click(screen.getByRole('button', { name: 'Expand' }));
+
+    const rows = await screen.findAllByTestId('tree-row');
+    // The parent stops claiming it — the row that has to be decided is on screen now.
+    expect(within(rows[0]!).queryByTestId('row-proposals-below')).toBeNull();
+    const own = await within(rows[2]!).findByTestId('row-proposals');
+    expect(rows[2]!).toHaveAttribute('data-path', 'Game.Audio');
+    expect(own).toHaveTextContent('1');
+  });
+
   it('renders roots with the rollup a collapsed branch reports', async () => {
     setup();
     const row = await screen.findByTestId('tree-row');

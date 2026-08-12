@@ -324,6 +324,10 @@ export function applyInvalidation(queryClient: QueryClient, plan: readonly Inval
       case 'unread':
         void queryClient.invalidateQueries({ queryKey: queryKeys.unread() });
         break;
+      case 'proposals':
+        // The shared prefix, hitting the node page's list and the tree's rollup together.
+        void queryClient.invalidateQueries({ queryKey: ['proposals'] });
+        break;
       case 'containing': {
         for (const [key, data] of queryClient.getQueriesData<SubtreeEntry[]>({
           queryKey: ['children'],

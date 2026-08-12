@@ -6,6 +6,7 @@ import { Identity } from './components/Identity.js';
 import { RegistryPage } from './components/admin/RegistryPage.js';
 import { MentionWatch } from './components/channel/MentionWatch.js';
 import { NodePage } from './components/node/NodePage.js';
+import { ProposalWatch } from './components/node/ProposalWatch.js';
 import { SearchPalette } from './components/search/SearchPalette.js';
 import { TreeView } from './components/tree/TreeView.js';
 import { useRoute } from './lib/router.js';
@@ -96,6 +97,9 @@ export function App(): React.JSX.Element {
 
       {/* A `#path` mention anywhere in the tree, arriving on the one socket. */}
       <MentionWatch currentNodeId={selected.data?.node.id ?? null} />
+
+      {/* An agent stopping at the gate, anywhere in the tree, on the same socket. */}
+      <ProposalWatch currentNodeId={selected.data?.node.id ?? null} />
     </AuthGate>
   );
 }

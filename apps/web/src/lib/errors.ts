@@ -23,9 +23,28 @@ export function describeError(error: unknown): string {
         return 'That node no longer exists.';
       case 'conflict': {
         const existing = detail(error, 'existingPath');
-        return existing === undefined
-          ? error.message
-          : `A node already exists at ${existing}. Pick a different name.`;
+        if (existing !== undefined) {
+          return `A node already exists at ${existing}. Pick a different name.`;
+        }
+        // A proposal whose target moved, or was archived, between being written and being
+        // approved. The whole point of that check is that a human agreed to a specific sentence
+        // about a specific node, so the answer has to name what changed under it — not
+        // "conflict", and not the proposal's id, which is the one part nobody can act on.
+        const proposedPath = detail(error, 'proposedPath');
+        const currentPath = detail(error, 'currentPath');
+        if (typeof proposedPath === 'string' && typeof currentPath === 'string') {
+          return `This was proposed against ${proposedPath}, which has since moved to ${currentPath}. Nothing was applied. Reject it and let the proposer ask again for the node as it is now.`;
+        }
+        const proposedArchived = detail(error, 'proposedArchived');
+        const currentArchived = detail(error, 'currentArchived');
+        if (typeof proposedArchived === 'boolean' && typeof currentArchived === 'boolean') {
+          return `This was proposed when the node was ${
+            proposedArchived ? 'archived' : 'live'
+          }, and it is ${
+            currentArchived ? 'archived' : 'live'
+          } now — so it no longer describes what would happen. Nothing was applied.`;
+        }
+        return error.message;
       }
       case 'cycle': {
         const cycle = detail(error, 'cycle');

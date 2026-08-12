@@ -3,7 +3,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { sortKeyAfter, sortKeyBetween, type SubtreeEntry } from '@lattice/sdk';
 import { queryKeys } from '../../api/keys.js';
-import { useNodeKinds, useRoots } from '../../api/queries.js';
+import { useNodeKinds, usePendingProposals, useRoots } from '../../api/queries.js';
 import {
   useArchiveNode,
   useCreateNode,
@@ -12,6 +12,7 @@ import {
   useUnarchiveNode,
 } from '../../api/mutations.js';
 import { describeError } from '../../lib/errors.js';
+import { indexPendingProposals } from '../../lib/proposals.js';
 import { nodeHref, pathCrumbs, useNavigate } from '../../lib/router.js';
 import {
   childrenOf,
@@ -77,6 +78,18 @@ export function TreeView({
    */
   const unread = useUnread(authPhase === 'in');
   const unreadIndex = useMemo(() => indexUnread(unread.data ?? []), [unread.data]);
+
+  /**
+   * Where an agent has stopped and is waiting on a person.
+   *
+   * One request for every pending proposal in the tree, indexed the same way and for the same
+   * reason as unread. This is the deliberate answer to "should a pending proposal be visible
+   * outside the node page": yes, and here, because the tree is the spine of the product and the
+   * badge on a collapsed root is what tells somebody a decision exists at all. It is also why
+   * there is no separate counter in the header — a root's outlined badge already is one.
+   */
+  const proposals = usePendingProposals(authPhase === 'in');
+  const pendingIndex = useMemo(() => indexPendingProposals(proposals.data ?? []), [proposals.data]);
 
   const roots = useRoots(includeArchived);
   const expandedIds = useMemo(() => [...expansion.expanded], [expansion.expanded]);
@@ -461,6 +474,10 @@ export function TreeView({
                   isCurrent={row.entry.node.id === selectedNodeId}
                   unread={unreadIndex.own.get(row.entry.node.id) ?? 0}
                   unreadBelow={row.expanded ? 0 : (unreadIndex.below.get(row.entry.node.path) ?? 0)}
+                  proposals={pendingIndex.own.get(row.entry.node.id) ?? 0}
+                  proposalsBelow={
+                    row.expanded ? 0 : (pendingIndex.below.get(row.entry.node.path) ?? 0)
+                  }
                   workflows={workflows}
                   renaming={renaming === row.entry.node.id}
                   dragging={dragging === row.entry.node.id}

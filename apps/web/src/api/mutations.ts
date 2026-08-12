@@ -1,15 +1,17 @@
 import { useMutation, useQueryClient, type UseMutationResult } from '@tanstack/react-query';
 import type { CreateNodeInput, Node, PatchNodeInput, StateRollup } from '@lattice/schema';
 import type { NodeRef } from '@lattice/schema';
-import type { MoveResult, SubtreeEntry } from '@lattice/sdk';
+import type { DecidedProposal, MoveResult, SubtreeEntry } from '@lattice/sdk';
 import { newIdempotencyKey } from '../lib/idempotency.js';
 import { useLattice } from '../state/lattice.js';
 import {
   bumpChildCount,
   insertCachedChild,
   removeCachedNode,
+  removeCachedProposal,
   restoreCaches,
   snapshotNodeCaches,
+  snapshotProposalCaches,
   updateCachedNode,
   type CacheSnapshot,
 } from './cache.js';
@@ -149,6 +151,7 @@ export function usePatchNode(): UseMutationResult<
         ...(vars.patch.body === undefined ? {} : { body: vars.patch.body }),
         ...(vars.patch.state === undefined ? {} : { state: vars.patch.state }),
         ...(vars.patch.assigneeId === undefined ? {} : { assigneeId: vars.patch.assigneeId }),
+        ...(vars.patch.pmId === undefined ? {} : { pmId: vars.patch.pmId }),
         ...(vars.patch.progress === undefined ? {} : { progress: vars.patch.progress }),
       }));
       return snapshot;
@@ -234,6 +237,59 @@ export function useArchiveNode(): UseMutationResult<
       return snapshot;
     },
     onError: (_error, _vars, snapshot) => {
+      if (snapshot !== undefined) restoreCaches(queryClient, snapshot);
+    },
+  });
+}
+
+export interface DecideProposalVars {
+  proposalId: string;
+  decision: 'approve' | 'reject';
+  /** Recorded on the proposal and carried on the decision event. */
+  note?: string;
+  idempotencyKey?: string;
+}
+
+/**
+ * Approving or rejecting, as one mutation.
+ *
+ * The two calls differ by one path segment and by whether anything is applied, and the client's
+ * side of them is identical: the row leaves the pending lists immediately, and a refusal puts it
+ * back. Splitting them into two hooks would be two copies of the same optimistic bookkeeping.
+ *
+ * The three rules at the top of this file all hold. The idempotency key matters more here than
+ * anywhere else in the app — a double-click on Approve must archive a subtree once — and it is
+ * minted from the proposal id, not from a counter, so a retry of the same decision presents the
+ * same key.
+ */
+export function useDecideProposal(): UseMutationResult<
+  DecidedProposal,
+  unknown,
+  DecideProposalVars,
+  CacheSnapshot
+> {
+  const { client } = useLattice();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (vars: DecideProposalVars) => {
+      const options = {
+        idempotencyKey:
+          vars.idempotencyKey ?? newIdempotencyKey(`${vars.decision}-${vars.proposalId}`),
+      };
+      const input = vars.note === undefined || vars.note === '' ? {} : { note: vars.note };
+      return vars.decision === 'approve'
+        ? client.proposals.approve(vars.proposalId, input, options)
+        : client.proposals.reject(vars.proposalId, input, options);
+    },
+    onMutate: (vars) => {
+      const snapshot = snapshotProposalCaches(queryClient);
+      removeCachedProposal(queryClient, vars.proposalId);
+      return snapshot;
+    },
+    onError: (_error, _vars, snapshot) => {
+      // Back on screen, where the reason for the refusal can be attached to it. A proposal that
+      // vanished on a 409 would be a proposal the human has to go and look for.
       if (snapshot !== undefined) restoreCaches(queryClient, snapshot);
     },
   });

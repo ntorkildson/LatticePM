@@ -40,6 +40,8 @@ export function TreeRowView({
   isCurrent,
   unread,
   unreadBelow,
+  proposals,
+  proposalsBelow,
   workflows,
   renaming,
   dragging,
@@ -63,6 +65,10 @@ export function TreeRowView({
   unread: number;
   /** Unread strictly below this row, shown only while it is collapsed. */
   unreadBelow: number;
+  /** Proposals waiting for a human decision on this node. 0 draws nothing. */
+  proposals: number;
+  /** Proposals waiting strictly below this row, shown only while it is collapsed. */
+  proposalsBelow: number;
   workflows: WorkflowIndex;
   renaming: boolean;
   dragging: boolean;
@@ -190,6 +196,35 @@ export function TreeRowView({
           className="shrink-0 rounded-full border border-accent px-1 text-[10px] tabular-nums text-accent"
         >
           {unreadBelow > 99 ? '99+' : unreadBelow}
+        </span>
+      )}
+
+      {/*
+        A proposal waiting on a human (§8.5).
+
+        Amber rather than the accent, and a raised hand rather than a number alone, because this
+        badge is categorically different from the unread ones beside it: unread is conversation you
+        may want to read, and this is work an agent has stopped and is waiting on you to decide. It
+        follows the unread pattern exactly — solid for this node, outlined for a collapsed branch —
+        because that pattern is already how this tree says "something is over here", and a
+        proposal nobody notices is a proposal that defeats the mechanism it belongs to.
+      */}
+      {proposals > 0 && (
+        <span
+          data-testid="row-proposals"
+          title={`${proposals} proposal${proposals === 1 ? '' : 's'} waiting for a decision on this node`}
+          className="shrink-0 rounded-full bg-[#f59e0b] px-1.5 text-[10px] font-medium tabular-nums text-surface"
+        >
+          ✋{proposals > 9 ? '9+' : proposals}
+        </span>
+      )}
+      {proposalsBelow > 0 && (
+        <span
+          data-testid="row-proposals-below"
+          title={`${proposalsBelow} proposal${proposalsBelow === 1 ? '' : 's'} waiting for a decision below this one`}
+          className="shrink-0 rounded-full border border-[#f59e0b] px-1 text-[10px] tabular-nums text-[#f59e0b]"
+        >
+          ✋{proposalsBelow > 9 ? '9+' : proposalsBelow}
         </span>
       )}
 

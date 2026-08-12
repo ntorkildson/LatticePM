@@ -146,6 +146,7 @@ export const SYNTAX_HELP: readonly SyntaxRow[] = [
   { form: 'state:approved', meaning: 'a literal state your workflow defines' },
   { form: 'is:blocked', meaning: 'a fixed category; is:live is open+active+blocked' },
   { form: 'kind:bug', meaning: 'node kind' },
-  { form: 'assignee:dana', meaning: 'assignee handle; has:assignee for any' },
+  { form: 'assignee:dana', meaning: 'owner handle; has:assignee for any' },
+  { form: 'pm:inv-pm', meaning: 'PM handle — an agent or a person; has:pm for any' },
   { form: 'is:archived', meaning: 'include archived work, which is hidden by default' },
 ];

@@ -47,6 +47,14 @@ export type Invalidation =
   /** The unread rollup for the whole tree. One query, so no id. */
   | { kind: 'unread' }
   /**
+   * Every pending-proposal list: the open node page's and the tree's.
+   *
+   * Not keyed by node, on purpose. The two reads answer different questions about the same rows —
+   * "waiting on this node" and "waiting anywhere" — and any decision changes both, so a narrow
+   * invalidation would leave a badge on a row whose proposal has just been approved.
+   */
+  | { kind: 'proposals' }
+  /**
    * Everything. Reserved for a move or rename, which rewrites the path of every descendant —
    * there is no smaller honest answer, because the paths in every cached row below the moved
    * node are now wrong.
@@ -240,6 +248,29 @@ export function planInvalidation(event: Event, parentOf: ParentLookup): Invalida
     case 'principal.disabled':
     case 'principal.enabled': {
       plan.push({ kind: 'principals' });
+      break;
+    }
+
+    /**
+     * Proposals (§8.5).
+     *
+     * `event.node_id` is the node the operation TARGETS, which is the id both proposal queries are
+     * keyed by and the id the tree badge is drawn on, so there is no lookup to do here either.
+     *
+     * Nothing invalidates the node or its lists: an approval that applied something emitted the
+     * underlying event too — `node.archived`, `state.changed`, `node.moved` — in the same
+     * transaction and a moment earlier, and that event is already planned for by the cases above.
+     * Re-deriving what `archiveNode` touches from `proposal.applied` would be a second, worse copy
+     * of that knowledge, and it would be wrong for the operations this build has never heard of.
+     */
+    case 'proposal.created':
+    case 'proposal.approved':
+    case 'proposal.rejected':
+    case 'proposal.withdrawn':
+    case 'proposal.applied':
+    case 'proposal.failed': {
+      plan.push({ kind: 'proposals' });
+      if (nodeId !== null) plan.push({ kind: 'events', nodeId });
       break;
     }
 
