@@ -3,9 +3,10 @@
 Lattice is hierarchical task management for a small game studio: one tree of work in one Postgres
 database, where every unit of work is also a place you can talk in. The API is the product — the
 web client, the MCP server for agents, and every future integration are clients of the same
-service layer, so an agent cannot do anything a person cannot. This repository is Milestone 1:
-the schema, the domain service, the HTTP and WebSocket API, the search module, the typed SDK, the
-web client, and the MCP server.
+service layer, so an agent cannot do anything a person cannot. This repository is Milestones 1 and
+2: the schema, the domain service, the HTTP and WebSocket API, the search module, the typed SDK,
+the web client, and the MCP server — plus real accounts, a permission policy with teeth, and a
+working conversation on every node.
 
 The bet is that three questions get three mechanisms and no mechanism answers two:
 
@@ -18,8 +19,9 @@ you have to physically move work into. Decompose them and a sprint is a `milesto
 saved query, a board is a saved query with a `group_by`, and an epic is just a node with children.
 None of those need a schema change, which matters when the container will be wrong within a month.
 
-What Milestone 1 does and does not deliver, criterion by criterion, is in
-[`docs/milestone-1.md`](docs/milestone-1.md).
+What each milestone does and does not deliver, criterion by criterion, is in
+[`docs/milestone-1.md`](docs/milestone-1.md) and
+[`docs/milestone-2.md`](docs/milestone-2.md).
 
 Setting this up locally: the quickstart below is the short path. For a longer walkthrough —
 verified command by command from a fresh clone, with the version pins, the Postgres alternatives,
@@ -84,24 +86,32 @@ comes back `401` afterwards and has to be reissued.
 
 ```bash
 export DATABASE_URL=postgres://lattice:lattice@127.0.0.1:5433/lattice
-pnpm --filter @lattice/server token -- --handle you --name laptop   # prints a token once
+export LATTICE_CORS_ORIGINS=http://127.0.0.1:5173   # needed for the web client's session cookie
 
 pnpm --filter @lattice/server dev     # watch mode, or `start` for a single run
 ```
 
-On <http://127.0.0.1:4000>: `/health` and `/ready` unauthenticated, `/docs` for a browsable
-rendering of the OpenAPI document, `/openapi.json` for the document itself, and `/ws` for the event
-socket. Every other route wants `Authorization: Bearer <token>` — the token from the script above,
-which the server does not read from the environment; it is yours to paste into the web client or a
-`curl`.
+On <http://127.0.0.1:4000>: `/health`, `/ready`, and `/auth/status` unauthenticated, `/docs` for a
+browsable rendering of the OpenAPI document, `/openapi.json` for the document itself, and `/ws` for
+the event socket. Everything else needs a credential, and there are two.
 
-Only the token's hash is stored, so it is shown exactly once. `--kind agent` (or `service`) issues
-it against that kind of principal instead of a human one. For local poking,
-`LATTICE_AUTH_MODE=dev` treats unauthenticated requests as a principal created on demand; it warns
-on every start and is never appropriate off a laptop. It is the shortest path to a working UI —
-no token to mint and none to paste — and the trade is that it is a shortcut past authentication,
-though not past attribution: writes still land in the event log against that principal. Full route
-table, error mapping, idempotency, and realtime semantics:
+**A session**, which is what a person gets. Registration is invite-only _except_ for the first
+account: while nobody has claimed the instance, `POST /auth/register` needs no invite and makes you
+the admin. The session comes back as an httpOnly cookie and never in a response body; after that,
+an admin mints `POST /invites` and the `lti_…` token is shown once. Roles are `admin`, `member`,
+and `contractor` — everyone reads and posts everywhere, a contractor can only _change_ things
+inside subtrees granted to them, and `admin` actions are the admin role's alone.
+
+**A bearer token**, which is what a program gets, unchanged since M1:
+
+```bash
+pnpm --filter @lattice/server token -- --handle mcp-agent --kind agent --name mcp
+```
+
+Only the token's hash is stored, so it is shown exactly once, and it is valid at every route the
+cookie is. For local poking, `LATTICE_AUTH_MODE=dev` treats unauthenticated requests as an admin
+principal created on demand; it warns on every start and **refuses to start under
+`NODE_ENV=production`**. Full route table, error mapping, idempotency, and realtime semantics:
 [`apps/server/README.md`](apps/server/README.md).
 
 ### The web client
@@ -110,17 +120,22 @@ table, error mapping, idempotency, and realtime semantics:
 pnpm --filter @lattice/web dev
 ```
 
-On <http://127.0.0.1:5173>. Paste the token into the sign-in gate, or take the "continue without a
-token (dev mode)" door if the server is running with `LATTICE_AUTH_MODE=dev`. The API address is
-resolved at runtime rather than baked into the bundle — `?api=http://host:port` wins, then whatever
-was stored last, then `VITE_LATTICE_API`, then `http://127.0.0.1:4000` — so one build can point at
-any server. [`apps/web/README.md`](apps/web/README.md).
+On <http://127.0.0.1:5173>. Sign in with a handle and a password; on a database nobody has
+registered against, the screen says so and offers **"Create the first account"** instead. An API
+token and the dev-mode door are both still there, under _Other ways in_ — and the dev button
+appears only when the server actually reports `devMode`, rather than being offered and then
+failing. The API address is resolved at runtime rather than baked into the bundle —
+`?api=http://host:port` wins, then whatever was stored last, then `VITE_LATTICE_API`, then
+`http://127.0.0.1:4000` — so one build can point at any server.
+[`apps/web/README.md`](apps/web/README.md).
 
-Two consequences of that order worth knowing before you debug the wrong thing. `?api=` writes what
-it resolved to `localStorage`, so once you have used it, `VITE_LATTICE_API` is outranked for that
-browser until you clear the key or pass `?api=` again. And there is no Vite dev proxy: the browser
-calls the API cross-origin, which works because the server's CORS default is every origin —
-narrow it with `LATTICE_CORS_ORIGINS` when that stops being what you want.
+Three consequences worth knowing before you debug the wrong thing. `?api=` writes what it resolved
+to `localStorage`, so once you have used it, `VITE_LATTICE_API` is outranked for that browser until
+you clear the key or pass `?api=` again. There is no Vite dev proxy: the browser calls the API
+cross-origin. And **that cross-origin call only carries the session cookie when the server sets
+`LATTICE_CORS_ORIGINS` to the client's exact origin** — a wildcard is not allowed to grant
+credentials, so the permissive default sends no `Access-Control-Allow-Credentials` and sign-in
+appears to work right up until the next request comes back `401`.
 
 ### The MCP server
 
@@ -148,7 +163,7 @@ continuously rather than assumed.
 
 ```bash
 export TEST_DATABASE_URL=postgres://lattice:lattice@127.0.0.1:5433/lattice_test
-pnpm test              # 689 tests: vcs, search, core, server, mcp, web
+pnpm test              # 904 tests: vcs, search, core, server, mcp, web
 ```
 
 One variable configures the whole workspace. Each suite substitutes its own database name into it
@@ -161,13 +176,14 @@ The end-to-end suite is separate, because it needs a browser:
 ```bash
 pnpm --filter @lattice/web exec playwright install chromium    # once
 export WEB_E2E_DATABASE_URL=postgres://lattice:lattice@127.0.0.1:5433/lattice_web_e2e
-pnpm --filter @lattice/web e2e                                 # 5 tests
+pnpm --filter @lattice/web e2e                                 # 10 tests
 ```
 
 It starts its own API on port 4010 and serves a production build on 4173, both torn down with it.
-The five specs are the Milestone 1 acceptance criteria driven through a real Chromium, plus the
-screenshots in `docs/screenshots/` — which that run regenerates, so expect them in `git status`
-afterwards.
+The ten specs are the Milestone 1 and Milestone 2 acceptance criteria driven through a real
+Chromium — including first-run registration and sign-in, so the suite exercises the real door
+rather than running with authentication off — plus the screenshots in `docs/screenshots/`, which
+that run regenerates, so expect them in `git status` afterwards.
 
 Individual suites: `pnpm --filter @lattice/core test`, `--filter @lattice/server test`, and so on.
 
@@ -203,6 +219,7 @@ lattice/
 └── docs/
     ├── design-v1.md      # The original v1 design doc, with a note on what changed since
     ├── milestone-1.md    # What M1 delivers, what it does not, and the rough edges
+    ├── milestone-2.md    # The same, for M2: accounts, permissions, and chat
     ├── decisions.md      # Every divergence from the v1 design doc, and why
     ├── api.md            # The API and SDK layers' divergences; a client contract
     ├── taxonomy.md       # How to decide between a level and a facet

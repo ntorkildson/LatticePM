@@ -2,6 +2,7 @@ import {
   bigint,
   boolean,
   index,
+  inet,
   integer,
   jsonb,
   pgEnum,
@@ -32,9 +33,12 @@ import { ltree } from './ltree.js';
 
 export const principal = pgTable('principal', {
   id: uuid('id').primaryKey().defaultRandom(),
+  /** What sort of thing this is. Orthogonal to `role`, which is what it may do. */
   kind: text('kind').notNull().$type<'human' | 'agent' | 'service'>(),
   handle: text('handle').notNull().unique(),
   displayName: text('display_name').notNull(),
+  /** Added in 0004. See @lattice/schema PRINCIPAL_ROLES. */
+  role: text('role').notNull().default('member').$type<'admin' | 'member' | 'contractor'>(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   disabledAt: timestamp('disabled_at', { withTimezone: true }),
 });
@@ -155,6 +159,11 @@ export const channel = pgTable('channel', {
     .primaryKey()
     .references(() => node.id, { onDelete: 'cascade' }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  /**
+   * Opt-in rollup of descendant channel activity (0005). Off by default and deliberately so:
+   * a channel that mirrors everything said anywhere beneath it is a channel nobody reads.
+   */
+  digestDescendants: boolean('digest_descendants').notNull().default(false),
 });
 
 // ---------------------------------------------------------------------------
@@ -354,8 +363,210 @@ export const idempotencyKey = pgTable(
   (t) => [primaryKey({ columns: [t.principalId, t.key] })],
 );
 
+// ---------------------------------------------------------------------------
+// Auth (migration 0004)
+// ---------------------------------------------------------------------------
+// Human accounts: a password, a server-side session, an invite, and the per-subtree grants that
+// give a contractor write access somewhere without giving it everywhere. `packages/core` owns
+// all four; none of them is transport. See migrations/0004_auth.sql for why each shape is what
+// it is — in particular why the instance claim is an INSERT ... ON CONFLICT DO NOTHING and not
+// a read-then-write.
+
+/**
+ * One row, ever, recording that somebody has claimed this instance as its admin.
+ *
+ * Absence means unclaimed. There is no seeded row, so truncating this table (which every test
+ * harness does, by cascade from `principal`) returns the instance to a first-run state rather
+ * than to a broken one.
+ */
+export const instanceClaim = pgTable('instance_claim', {
+  /** A one-valued primary key. `CHECK (id)` in SQL is what makes it single-row. */
+  id: boolean('id').primaryKey().default(true),
+  claimedBy: uuid('claimed_by')
+    .notNull()
+    .references(() => principal.id, { onDelete: 'cascade' }),
+  claimedAt: timestamp('claimed_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Parameters recorded per credential, not per deployment, so cost can be raised in place. */
+export interface ScryptParams {
+  N: number;
+  r: number;
+  p: number;
+  keylen: number;
+}
+
+export const principalCredential = pgTable('principal_credential', {
+  principalId: uuid('principal_id')
+    .primaryKey()
+    .references(() => principal.id, { onDelete: 'cascade' }),
+  algorithm: text('algorithm').notNull().$type<'scrypt' | 'argon2id'>(),
+  params: jsonb('params')
+    .notNull()
+    .default(sql`'{}'::jsonb`)
+    .$type<ScryptParams | Record<string, unknown>>(),
+  /** base64. Per credential, never reused. */
+  salt: text('salt').notNull(),
+  /** base64 derived key. The password itself is never stored. */
+  hash: text('hash').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const session = pgTable(
+  'session',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    principalId: uuid('principal_id')
+      .notNull()
+      .references(() => principal.id, { onDelete: 'cascade' }),
+    /** sha256 hex of the cookie value — the same convention, and the same `hashToken`, as `api_token`. */
+    tokenHash: text('token_hash').notNull().unique(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
+    /** Absolute, and NOT NULL: an abandoned session has to stop working on its own. */
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    /** Descriptive only. Nothing binds a session to a device or an address. */
+    userAgent: text('user_agent'),
+    ip: inet('ip'),
+  },
+  (t) => [
+    index('session_principal').on(t.principalId, t.createdAt),
+    index('session_expiry').on(t.expiresAt),
+  ],
+);
+
+export const invite = pgTable(
+  'invite',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    /** sha256 hex. The plaintext is shown once, at mint time, and handed over out of band. */
+    tokenHash: text('token_hash').notNull().unique(),
+    /** The role the holder receives. Chosen by the admin, never by the person accepting. */
+    role: text('role').notNull().$type<'admin' | 'member' | 'contractor'>(),
+    /** Hints, not identity. Nothing verifies either; they exist so a list of invites is readable. */
+    handleHint: text('handle_hint'),
+    emailHint: text('email_hint'),
+    note: text('note'),
+    createdBy: uuid('created_by').references(() => principal.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    acceptedAt: timestamp('accepted_at', { withTimezone: true }),
+    acceptedPrincipalId: uuid('accepted_principal_id').references(() => principal.id, {
+      onDelete: 'set null',
+    }),
+  },
+  (t) => [index('invite_open').on(t.createdAt)],
+);
+
+/**
+ * A contractor's write access to one subtree.
+ *
+ * `nodeId` is identity and `path` is the address the check reads; both are stored so that the
+ * authorizer needs no join and a subtree move can repair the address. `read` is not grantable:
+ * contractors read everything already, so a grant only ever adds capability and there is no
+ * precedence rule to get wrong.
+ */
+export const pathGrant = pgTable(
+  'path_grant',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    principalId: uuid('principal_id')
+      .notNull()
+      .references(() => principal.id, { onDelete: 'cascade' }),
+    nodeId: uuid('node_id')
+      .notNull()
+      .references(() => node.id, { onDelete: 'cascade' }),
+    path: ltree('path').notNull(),
+    actions: text('actions').array().notNull().$type<('write' | 'post' | 'assign' | 'admin')[]>(),
+    note: text('note'),
+    grantedBy: uuid('granted_by').references(() => principal.id, { onDelete: 'set null' }),
+    grantedAt: timestamp('granted_at', { withTimezone: true }).notNull().defaultNow(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex('path_grant_principal_id_node_id_key').on(t.principalId, t.nodeId),
+    index('path_grant_node').on(t.nodeId),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Chat (migration 0005)
+// ---------------------------------------------------------------------------
+
+/**
+ * A resolved `#path` mention: one row per (message, referenced node).
+ *
+ * References are bidirectional by design (§2) — the message is visible from the node it names
+ * and vice versa — which is why this is indexed from both ends. `refText` keeps the token as it
+ * was typed, so a mention of a since-renamed node still renders what the author wrote.
+ */
+export const messageReference = pgTable(
+  'message_reference',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    messageId: uuid('message_id')
+      .notNull()
+      .references(() => message.id, { onDelete: 'cascade' }),
+    /** == `message.channel_id`, denormalised so an inbound read needs no join to `message`. */
+    sourceChannelId: uuid('source_channel_id')
+      .notNull()
+      .references(() => node.id, { onDelete: 'cascade' }),
+    targetNodeId: uuid('target_node_id')
+      .notNull()
+      .references(() => node.id, { onDelete: 'cascade' }),
+    /** The token as typed, `#` and all. */
+    refText: text('ref_text').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('message_reference_message_id_target_node_id_key').on(t.messageId, t.targetNodeId),
+    index('message_reference_target').on(t.targetNodeId, t.createdAt),
+    index('message_reference_source').on(t.sourceChannelId, t.createdAt),
+  ],
+);
+
+/**
+ * A per-principal read cursor into one channel.
+ *
+ * `lastReadAt` is the authority — the unread count is a timestamp comparison with no join, and
+ * it stays correct when the message that was last read is later soft-deleted.
+ * `lastReadMessageId` serves "jump to the first unread" and is allowed to go null.
+ */
+export const channelRead = pgTable(
+  'channel_read',
+  {
+    channelId: uuid('channel_id')
+      .notNull()
+      .references(() => node.id, { onDelete: 'cascade' }),
+    principalId: uuid('principal_id')
+      .notNull()
+      .references(() => principal.id, { onDelete: 'cascade' }),
+    lastReadAt: timestamp('last_read_at', { withTimezone: true }).notNull(),
+    lastReadMessageId: uuid('last_read_message_id').references(() => message.id, {
+      onDelete: 'set null',
+    }),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.channelId, t.principalId] }),
+    index('channel_read_principal').on(t.principalId),
+  ],
+);
+
 export type ApiTokenRow = typeof apiToken.$inferSelect;
 export type IdempotencyKeyRow = typeof idempotencyKey.$inferSelect;
+
+export type InstanceClaimRow = typeof instanceClaim.$inferSelect;
+export type PrincipalCredentialRow = typeof principalCredential.$inferSelect;
+export type SessionRow = typeof session.$inferSelect;
+export type InviteRow = typeof invite.$inferSelect;
+export type PathGrantRow = typeof pathGrant.$inferSelect;
+export type MessageRow = typeof message.$inferSelect;
+export type MessageReferenceRow = typeof messageReference.$inferSelect;
+export type ChannelReadRow = typeof channelRead.$inferSelect;
 
 export type NodeRow = typeof node.$inferSelect;
 export type NodeInsert = typeof node.$inferInsert;

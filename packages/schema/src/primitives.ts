@@ -86,14 +86,60 @@ export const nodeRefSchema = z.union([
 ]);
 export type NodeRef = z.infer<typeof nodeRefSchema>;
 
+/**
+ * A boolean that arrives as query-string text.
+ *
+ * NOT `z.coerce.boolean()`, and the difference is a live bug rather than a nicety:
+ * `z.coerce.boolean()` is `Boolean(value)`, and `Boolean('false')` is `true`. Every
+ * `?includeDeleted=false` a client sends in good faith would turn the flag ON — the exact
+ * opposite of what was asked for, silently, with a 200.
+ *
+ * So the accepted forms are enumerated. A real boolean passes through, because the same schema
+ * parses a plain JS object when a service method is called directly; anything else is a 400,
+ * which is a better answer to `?includeDeleted=yes` than guessing what half the callers meant.
+ */
+export const queryFlagSchema = z
+  .union([z.boolean(), z.enum(['true', 'false', '1', '0'])])
+  .transform((value) => (typeof value === 'boolean' ? value : value === 'true' || value === '1'));
+
 export const principalKindSchema = z.enum(['human', 'agent', 'service']);
 export type PrincipalKind = z.infer<typeof principalKindSchema>;
+
+/**
+ * The FIXED set of roles.
+ *
+ * `kind` and `role` are two different questions and they are deliberately two columns. `kind`
+ * says what sort of thing a principal is — human, agent, service — and is what attribution and
+ * the §8.5 proposal gate read. `role` says what it may do. Collapsing them would make
+ * "contractor" a kind, which would mean an agent could never be one, and the milestone after
+ * this one is precisely about agents holding narrowed capability.
+ *
+ * Unlike workflow states (D2), this list is not studio vocabulary: `authorize()` branches on it,
+ * and a role the studio could invent would be a role the authorizer could have no opinion about.
+ *
+ *   admin       everything a member can do, plus `admin` actions — registry edits, invites,
+ *               principal management.
+ *   member      read, write, post, and assign everywhere. The default and the common case.
+ *   contractor  read everywhere and post everywhere; write and assign only under a subtree
+ *               explicitly granted to them (`path_grant`). Full read is deliberate and is the
+ *               standing position at the top of packages/core/src/authorize.ts: a model that
+ *               hides parts of the tree from teammates costs more in confusion than it protects.
+ */
+export const PRINCIPAL_ROLES = ['admin', 'member', 'contractor'] as const;
+export const principalRoleSchema = z.enum(PRINCIPAL_ROLES);
+export type PrincipalRole = z.infer<typeof principalRoleSchema>;
 
 export const principalSchema = z.object({
   id: uuidSchema,
   kind: principalKindSchema,
   handle: z.string().min(1),
   displayName: z.string().min(1),
+  /**
+   * Carried on the principal itself, not looked up per check. Every service call already holds a
+   * `Principal`, so an authorizer that had to query for the role would add a round trip to every
+   * method in `packages/core`.
+   */
+  role: principalRoleSchema,
   createdAt: z.date(),
   disabledAt: z.date().nullable(),
 });

@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { parseQuery, type ParseError, type SearchResult } from '@lattice/search';
+import type { SearchResponse } from '@lattice/sdk';
+import { useMessageSearch } from '../../api/chat.js';
 import { highlightSpans } from '../../lib/highlight.js';
 import { nodeHref, useNavigate } from '../../lib/router.js';
 import {
@@ -31,10 +33,29 @@ import { useLattice } from '../../state/lattice.js';
  * **It says what it did not do.** Clauses the local index cannot evaluate are listed rather than
  * folded into the answer, and a `facet:` filter — which parses perfectly and matches nothing
  * until inheritance lands — gets a sentence saying exactly that.
+ *
+ * **Messages are here too, and they are a separate list.** Nodes are answered out of the corpus
+ * in this browser; messages have to come from the server, because their volume grows without
+ * bound and nothing sane ships them all to a client. So they arrive in their own section,
+ * underneath, on their own schedule, and the node half never waits for them — the one thing that
+ * would ruin this palette is a network round trip in front of the first keystroke. The message
+ * query is debounced and the node query is not, which is the honest asymmetry: a debounce on a
+ * synchronous scan is latency chosen deliberately, and on a request it is manners.
  */
 
 const RESULT_LIMIT = 60;
 const HISTORY_LIMIT = 8;
+/** Long enough that typing a word is one request, short enough to feel immediate. */
+const MESSAGE_DEBOUNCE_MS = 180;
+
+/**
+ * A message hit off the wire.
+ *
+ * Narrowed from the API's `SearchResult`, which is the union of both kinds and therefore has a
+ * nullable path and an optional `channelId`. Once `kind` is `'message'` the channel id is the
+ * thing that makes the hit navigable, so it is worth having a name for that shape.
+ */
+type MessageHit = SearchResponse['results'][number] & { kind: 'message' };
 
 export function SearchPalette({ onClose }: { onClose: () => void }): React.JSX.Element {
   const { searchIndex, corpusVersion, indexPhase, indexCount } = useLattice();
@@ -76,15 +97,65 @@ export function SearchPalette({ onClose }: { onClose: () => void }): React.JSX.E
     setCursor(0);
   }, [source]);
 
-  const commit = (result: SearchResult | undefined): void => {
-    if (result === undefined) return;
+  /**
+   * The debounced copy of the query, and the only thing the server ever sees.
+   *
+   * `source` drives the node list synchronously; this lags it by a few frames and drives the
+   * message list. Two separate pieces of state is what makes "nodes never wait" a property of the
+   * code rather than a hope.
+   */
+  const [messageQuery, setMessageQuery] = useState('');
+  useEffect(() => {
+    const timer = window.setTimeout(() => setMessageQuery(source), MESSAGE_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [source]);
+
+  const messages = useMessageSearch(messageQuery, messageQuery.trim() !== '');
+  const messageResults: MessageHit[] = useMemo(
+    () =>
+      (messages.data?.results ?? []).filter(
+        (result): result is MessageHit => result.kind === 'message',
+      ),
+    [messages.data],
+  );
+
+  /**
+   * One cursor over both lists, nodes first.
+   *
+   * The two halves are genuinely different types — a node hit comes from the local provider and
+   * a message hit off the wire, and only the second has a nullable path and a channel id — so
+   * they are not merged into one array to flatter the arrow keys. Selection is an index over the
+   * concatenation and `commitAt` decides which list it landed in. A palette with two independent
+   * selections would be two palettes, and the reader would have to know which one Enter meant.
+   */
+  const total = outcome.results.length + messageResults.length;
+
+  const remember = (): void => {
     const next = [source, ...history.filter((entry) => entry !== source)]
       .filter((entry) => entry.trim() !== '')
       .slice(0, HISTORY_LIMIT);
     setHistory(next);
     writeJson(STORAGE_KEYS.searchHistory, next);
+  };
+
+  const commit = (result: SearchResult | undefined): void => {
+    if (result === undefined) return;
+    remember();
     navigate(nodeHref(result.id));
     onClose();
+  };
+
+  /** A message hit opens its channel and reveals the message. `channel.id IS node.id`. */
+  const commitMessage = (hit: MessageHit | undefined): void => {
+    if (hit === undefined || hit.channelId === undefined) return;
+    remember();
+    navigate(nodeHref(hit.channelId, { message: hit.id }));
+    onClose();
+  };
+
+  const commitAt = (index: number): void => {
+    if (index < outcome.results.length) commit(outcome.results[index]);
+    else commitMessage(messageResults[index - outcome.results.length]);
   };
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLInputElement>): void => {
@@ -95,7 +166,7 @@ export function SearchPalette({ onClose }: { onClose: () => void }): React.JSX.E
         return;
       case 'ArrowDown':
         event.preventDefault();
-        setCursor((current) => Math.min(current + 1, outcome.results.length - 1));
+        setCursor((current) => Math.min(current + 1, total - 1));
         return;
       case 'ArrowUp':
         event.preventDefault();
@@ -108,7 +179,7 @@ export function SearchPalette({ onClose }: { onClose: () => void }): React.JSX.E
         return;
       case 'Enter':
         event.preventDefault();
-        commit(outcome.results[cursor]);
+        commitAt(cursor);
         return;
       default:
         return;
@@ -117,7 +188,7 @@ export function SearchPalette({ onClose }: { onClose: () => void }): React.JSX.E
 
   useEffect(() => {
     listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
-  }, [cursor, outcome.results]);
+  }, [cursor, outcome.results, messageResults]);
 
   const unsupportedNotes = describeUnsupported(outcome.unsupported);
   const facetNotice = usesFacetFilter(parsed.query);
@@ -210,7 +281,7 @@ export function SearchPalette({ onClose }: { onClose: () => void }): React.JSX.E
         >
           {outcome.results.length === 0 && source.trim() !== '' && (
             <li className="px-4 py-6 text-center text-ink-dim">
-              Nothing matches. The whole node corpus is in the browser, so this is an answer, not a
+              No nodes match. The whole node corpus is in the browser, so this is an answer, not a
               timeout.
             </li>
           )}
@@ -221,6 +292,39 @@ export function SearchPalette({ onClose }: { onClose: () => void }): React.JSX.E
               selected={index === cursor}
               onHover={() => setCursor(index)}
               onPick={() => commit(result)}
+            />
+          ))}
+
+          {/*
+            Messages, underneath and clearly separated. The heading appears as soon as there is a
+            query rather than when the answer lands, so the section does not shift the list under
+            the reader's cursor when the round trip completes.
+          */}
+          {messageQuery.trim() !== '' && (
+            <li
+              className="sticky top-0 flex items-baseline gap-2 border-y border-line bg-surface-2 px-4 py-1 text-[11px] text-ink-faint"
+              data-testid="message-section"
+            >
+              <span>Messages</span>
+              <span className="text-ink-faint">
+                {messages.isFetching
+                  ? 'searching the server…'
+                  : messages.isError
+                    ? 'unavailable'
+                    : messageResults.length === 0
+                      ? 'none'
+                      : `${messageResults.length}`}
+              </span>
+              <span className="ml-auto">server-side · nodes above are already in this browser</span>
+            </li>
+          )}
+          {messageResults.map((result, index) => (
+            <MessageRow
+              key={result.id}
+              result={result}
+              selected={outcome.results.length + index === cursor}
+              onHover={() => setCursor(outcome.results.length + index)}
+              onPick={() => commitMessage(result)}
             />
           ))}
         </ul>
@@ -304,6 +408,46 @@ function SyntaxHelp({ onPick }: { onPick: (form: string) => void }): React.JSX.E
         </div>
       ))}
     </div>
+  );
+}
+
+/**
+ * One message hit.
+ *
+ * Deliberately shaped differently from a node row: the thing worth reading is the snippet, and
+ * the path is context for it rather than the answer. The server cuts the snippet with the same
+ * function the search index and the node brief use, so what is shown here is what was matched.
+ */
+function MessageRow({
+  result,
+  selected,
+  onHover,
+  onPick,
+}: {
+  result: MessageHit;
+  selected: boolean;
+  onHover: () => void;
+  onPick: () => void;
+}): React.JSX.Element {
+  return (
+    <li
+      role="option"
+      aria-selected={selected}
+      data-testid="message-result"
+      data-path={result.path}
+      onMouseMove={onHover}
+      onClick={onPick}
+      className={`cursor-pointer px-4 py-1.5 ${selected ? 'bg-surface-3' : ''}`}
+    >
+      <div className="flex items-baseline gap-2">
+        <span className="truncate font-mono text-[11px] text-accent">{result.path}</span>
+        <span className="truncate text-[11px] text-ink-faint">{result.title}</span>
+        <span className="ml-auto shrink-0 tabular-nums text-[11px] text-ink-faint">
+          {result.score.toFixed(0)}
+        </span>
+      </div>
+      <p className="truncate text-[12px] text-ink-dim">{result.snippet ?? ''}</p>
+    </li>
   );
 }
 

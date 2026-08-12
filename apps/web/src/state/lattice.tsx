@@ -1,11 +1,12 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { Event, NodeDelta } from '@lattice/schema';
-import { LatticeClient, type SubscriptionStatus } from '@lattice/sdk';
+import { LatticeClient, type AuthSession, type SubscriptionStatus } from '@lattice/sdk';
 import { LocalNodeProvider, SnapshotSync, type ResyncReason } from '@lattice/search';
 import { planInvalidation, type Invalidation } from '../lib/live-plan.js';
 import { queryKeys } from '../api/keys.js';
+import { sessionQueryOptions } from '../api/auth.js';
 import { readCredential, resolveApiUrl, writeCredential, type Credential } from './config.js';
 import type { SubtreeEntry } from '@lattice/sdk';
 
@@ -22,11 +23,26 @@ import type { SubtreeEntry } from '@lattice/sdk';
 
 export type IndexPhase = 'loading' | 'live' | 'resyncing' | 'failed';
 
+/**
+ * Three states, not two.
+ *
+ * `checking` exists so the first render after a reload does not flash the sign-in screen at
+ * somebody whose cookie is perfectly good — the browser holds an httpOnly session this code
+ * cannot read, so "am I signed in" is a question only the server can answer and there is a round
+ * trip before the answer arrives.
+ */
+export type AuthPhase = 'checking' | 'in' | 'out';
+
 export interface LatticeContextValue {
   client: LatticeClient;
   apiUrl: string;
   credential: Credential;
   setCredential: (credential: Credential) => void;
+  /** Who is signed in, on what. `null` when nobody is; `undefined` while asking. */
+  session: AuthSession | null | undefined;
+  authPhase: AuthPhase;
+  /** Re-ask the server. Called after a sign-in, a registration, and a sign-out. */
+  refreshSession: () => void;
   /** The socket's own vocabulary, surfaced rather than flattened into a green dot. */
   connection: SubscriptionStatus;
   /** The client-side node corpus. Query it synchronously; never rebuild it per component. */
@@ -34,6 +50,15 @@ export interface LatticeContextValue {
   indexPhase: IndexPhase;
   /** Bumped whenever the corpus changes, so a memoised query re-runs. */
   corpusVersion: number;
+  /**
+   * Listen to the one socket's event frames.
+   *
+   * A second `client.subscribe()` would be a second WebSocket running reconnect, resubscribe and
+   * catch-up against its own cursor — the exact thing this provider exists to prevent. Anything
+   * that wants to react to an event beyond invalidating a cache registers here instead, and gets
+   * the same frames `applyInvalidation` sees, in the same order.
+   */
+  onEvent: (listener: (event: Event) => void) => () => void;
   indexCount: number;
   resyncCount: number;
   lastResyncReason: ResyncReason | null;
@@ -78,14 +103,60 @@ export function LatticeProvider({ children }: { children: ReactNode }): React.JS
   searchIndex.current ??= new LocalNodeProvider();
   const index = searchIndex.current;
 
+  /**
+   * Extra listeners on the one socket's event frames.
+   *
+   * A ref rather than state: the set is mutated by subscribers mounting and unmounting, and it
+   * must not be a dependency of the effect that owns the socket — re-running that effect would
+   * tear down and re-open the WebSocket every time a component mounted.
+   */
+  const eventListeners = useRef(new Set<(event: Event) => void>());
+  const onEvent = useMemo(
+    () =>
+      (listener: (event: Event) => void): (() => void) => {
+        eventListeners.current.add(listener);
+        return () => {
+          eventListeners.current.delete(listener);
+        };
+      },
+    [],
+  );
+
   const setCredential = (next: Credential): void => {
     writeCredential(next);
     setCredentialState(next);
     queryClient.clear();
   };
 
+  /**
+   * The session, owned here rather than by the gate.
+   *
+   * It is the same reason the socket and the search index are singletons: several components ask
+   * who is signed in — the gate, the header, the composer, the message list deciding which
+   * messages are yours to edit — and each one asking the server would be several answers that can
+   * disagree. One query, read from the context.
+   */
+  const sessionQuery = useQuery(sessionQueryOptions(client));
+  const session = sessionQuery.data;
+  const authPhase: AuthPhase =
+    session === undefined
+      ? sessionQuery.isError
+        ? 'out'
+        : 'checking'
+      : session === null
+        ? 'out'
+        : 'in';
+  const signedIn = authPhase === 'in';
+
+  const refreshSession = (): void => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.authSession() });
+  };
+
   useEffect(() => {
-    if (credential.token === undefined && !credential.devMode) return undefined;
+    // No socket until somebody is actually signed in. Opening one first would spend a reconnect
+    // budget on a credential the server has already refused, and the badge would read
+    // `unauthenticated` on the sign-in screen where there is nothing to report it about.
+    if (!signedIn) return undefined;
 
     let disposed = false;
     const deltaListeners = new Set<(delta: NodeDelta) => void>();
@@ -93,6 +164,10 @@ export function LatticeProvider({ children }: { children: ReactNode }): React.JS
     const subscription = client.subscribe({
       onEvent: (event: Event) => {
         applyInvalidation(queryClient, planInvalidation(event, parentLookup(queryClient)));
+        // Invalidation first, then anybody who wants the frame itself. A notification that
+        // offers to navigate somewhere should not be raised before the data behind it is on
+        // its way.
+        for (const listener of eventListeners.current) listener(event);
       },
       onNodeDelta: (delta) => {
         for (const listener of deltaListeners) listener(delta);
@@ -151,17 +226,21 @@ export function LatticeProvider({ children }: { children: ReactNode }): React.JS
       subscription.close();
       deltaListeners.clear();
     };
-  }, [client, index, queryClient, credential.token, credential.devMode]);
+  }, [client, index, queryClient, signedIn]);
 
   const value: LatticeContextValue = {
     client,
     apiUrl,
     credential,
     setCredential,
+    session,
+    authPhase,
+    refreshSession,
     connection,
     searchIndex: index,
     indexPhase,
     corpusVersion,
+    onEvent,
     indexCount,
     resyncCount,
     lastResyncReason,
@@ -221,6 +300,29 @@ export function applyInvalidation(queryClient: QueryClient, plan: readonly Inval
         break;
       case 'events':
         void queryClient.invalidateQueries({ queryKey: queryKeys.events(item.nodeId) });
+        break;
+      case 'principals':
+        void queryClient.invalidateQueries({ queryKey: queryKeys.principals() });
+        break;
+      case 'messages':
+        // Prefix, not the exact key: `['messages', nodeId, threadTs]` is one key per open thread
+        // and the event names only the channel. Two levels of prefix hit them all.
+        void queryClient.invalidateQueries({ queryKey: ['messages', item.nodeId] });
+        break;
+      case 'decisions':
+        void queryClient.invalidateQueries({ queryKey: queryKeys.decisions(item.nodeId) });
+        break;
+      case 'references':
+        void queryClient.invalidateQueries({ queryKey: queryKeys.references(item.nodeId) });
+        break;
+      case 'channelSettings':
+        void queryClient.invalidateQueries({ queryKey: queryKeys.channelSettings(item.nodeId) });
+        break;
+      case 'digests':
+        void queryClient.invalidateQueries({ queryKey: ['digest'] });
+        break;
+      case 'unread':
+        void queryClient.invalidateQueries({ queryKey: queryKeys.unread() });
         break;
       case 'containing': {
         for (const [key, data] of queryClient.getQueriesData<SubtreeEntry[]>({

@@ -1,4 +1,5 @@
 import Fastify, { type FastifyInstance } from 'fastify';
+import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
 import websocket from '@fastify/websocket';
 import { connect, type Database, type Pool } from '@lattice/db';
@@ -12,6 +13,8 @@ import { buildOpenApiDocument } from './http/openapi.js';
 import { Router, type RegisteredRoute } from './http/route.js';
 import { EventBus } from './realtime/bus.js';
 import { registerWebSocket, type WebSocketHub } from './realtime/ws.js';
+import { registerAuthRoutes } from './routes/auth.js';
+import { registerChatRoutes } from './routes/chat.js';
 import { registerEdgeRoutes } from './routes/edges.js';
 import { registerEventRoutes } from './routes/events.js';
 import { registerNodeRoutes } from './routes/nodes.js';
@@ -98,21 +101,38 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Lat
   });
 
   /**
+   * Cookies.
+   *
+   * Registered for exactly one cookie: the session (`session-cookie.ts`). No signing secret is
+   * configured because nothing here trusts a cookie's contents — the value is an opaque secret
+   * looked up by hash in `session`, so a forged or tampered cookie fails the same lookup an
+   * invented one does, and a signature would add a key to manage without adding a check.
+   */
+  await app.register(cookie);
+
+  /**
    * CORS.
    *
-   * The web client is a separate origin — a static bundle on one host talking to this API on
-   * another — so without this nothing in a browser can reach a single endpoint. The default is
-   * every origin, and that is a considered choice rather than a shrug: authentication here is a
-   * bearer token the client holds deliberately, there are no cookies and no ambient credentials,
-   * so a permissive CORS policy grants a hostile page exactly what it already had, which is the
-   * ability to make an unauthenticated request and be refused.
+   * M1's note said: "If this API ever grows cookie or session auth, that default has to flip,
+   * because then the browser *would* be attaching credentials the user did not choose to send."
+   * M2 grew session cookies, so it has flipped, in the narrowest way that keeps M1 working.
    *
-   * Set `LATTICE_CORS_ORIGINS` to a comma-separated allowlist to narrow it. If this API ever
-   * grows cookie or session auth, that default has to flip, because then the browser *would* be
-   * attaching credentials the user did not choose to send.
+   *   - `origin` is unchanged: every origin by default, an allowlist with `LATTICE_CORS_ORIGINS`.
+   *   - `credentials` is enabled ONLY when that allowlist is set. Reflecting an arbitrary origin
+   *     while allowing credentials is the combination that lets any page on the internet make
+   *     authenticated requests as whoever is signed in; the specification forbids `*` with
+   *     credentials for that reason, and reflecting is `*` with extra steps.
+   *
+   * So a cross-origin browser client that wants the cookie needs `LATTICE_CORS_ORIGINS` set to
+   * its origin — including in local development, where the web client on :5173 and this API on
+   * :4000 are cross-ORIGIN even though they are same-SITE for the cookie itself. Without it, a
+   * cross-origin client still works exactly as it did in M1: on a bearer token, which the client
+   * attaches deliberately.
    */
+  const allowCredentials = config.corsOrigins !== null;
   await app.register(cors, {
     origin: config.corsOrigins === null ? true : config.corsOrigins,
+    credentials: allowCredentials,
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['authorization', 'content-type', 'idempotency-key', 'accept'],
     exposedHeaders: ['location', 'lattice-node-id', 'idempotency-replay'],
@@ -144,18 +164,33 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Lat
     bus,
   };
 
+  /**
+   * The dev-mode warning, replaced rather than removed.
+   *
+   * M1's version said "never do this outside development", which is advice. This one states what
+   * the hatch actually grants — an ADMIN principal, on every unauthenticated request — and says
+   * how to stop needing it, because the honest alternative now exists: a fresh instance's first
+   * `POST /auth/register` needs no invite and produces a real admin with a real session.
+   * `loadConfig` refuses to start in this mode under `NODE_ENV=production`, so this is a warning
+   * about a hatch that cannot be opened where it would matter most.
+   */
   if (config.authMode === 'dev') {
     app.log.warn(
-      `LATTICE_AUTH_MODE=dev: unauthenticated requests run as '${config.devPrincipal}'. Never do this outside development.`,
+      `LATTICE_AUTH_MODE=dev: every unauthenticated request runs as '${config.devPrincipal}', ` +
+        `which is an ADMIN — it can edit the registry, mint invites, change roles, and issue ` +
+        `grants. Refused outright under NODE_ENV=production. To stop needing this, register the ` +
+        `first account (POST /auth/register, no invite required while the instance is unclaimed).`,
     );
   }
 
   const router = new Router(app, deps);
   registerSystemRoutes(router);
+  registerAuthRoutes(router);
   registerNodeRoutes(router);
   registerPrincipalRoutes(router);
   registerWorkflowRoutes(router);
   registerEdgeRoutes(router);
+  registerChatRoutes(router);
   registerEventRoutes(router);
   registerSearchRoutes(router);
 

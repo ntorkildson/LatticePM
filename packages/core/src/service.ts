@@ -19,7 +19,44 @@ import {
   unarchiveNodeInputSchema,
   updateWorkflowInputSchema,
   uuidSchema,
+  changePasswordInputSchema,
+  createInviteInputSchema,
+  createPathGrantInputSchema,
+  listInvitesQuerySchema,
+  listPathGrantsQuerySchema,
+  listPrincipalsQuerySchema,
+  loginInputSchema,
+  logoutInputSchema,
+  registerInputSchema,
+  revokeInviteInputSchema,
+  revokePathGrantInputSchema,
+  setPrincipalDisabledInputSchema,
+  setPrincipalRoleInputSchema,
+  channelDigestQuerySchema,
+  decideMessageInputSchema,
+  deleteMessageInputSchema,
+  editMessageInputSchema,
+  listChannelMessagesQuerySchema,
+  listDecisionsQuerySchema,
+  listInboundReferencesQuerySchema,
+  listUnreadQuerySchema,
+  markChannelReadInputSchema,
+  postMessageInputSchema,
+  setChannelDigestInputSchema,
+  undecideMessageInputSchema,
+  type ChannelSettings,
+  type ChannelUnread,
+  type DecisionPage,
+  type DigestPage,
+  type InboundReferencePage,
+  type Message,
+  type MessagePage,
+  type OutboundReference,
+  type CreatedInvite,
   type Event,
+  type Invite,
+  type PathGrant,
+  type Session,
   type FacetVocabularyEntry,
   type Node,
   type NodeFacet,
@@ -30,7 +67,53 @@ import {
   type ResolvedNode,
   type SubtreeNode,
 } from '@lattice/schema';
-import { allowAllAuthenticated, type Authorizer } from './authorize.js';
+import { rolePolicy, type Authorizer, type LiveGrant } from './authorize.js';
+import {
+  LoginThrottle,
+  changePassword,
+  isInstanceClaimed,
+  listOwnSessions,
+  login,
+  logout,
+  registerPrincipal,
+  revokeOwnSession,
+  setPrincipalDisabled,
+  setPrincipalRole,
+  type LoginResult,
+  type RegisteredPrincipal,
+  type SessionMeta,
+} from './accounts.js';
+import {
+  createPathGrant,
+  listPathGrants,
+  loadLiveGrants,
+  revokePathGrant,
+  type GrantChange,
+} from './grants.js';
+import { createInvite, listInvites, revokeInvite } from './invites.js';
+import {
+  getChannelDigest,
+  getChannelSettings,
+  listUnread,
+  markChannelRead,
+  setChannelDigest,
+  type ReadReceipt,
+} from './channels.js';
+import {
+  decideMessage,
+  deleteMessage,
+  editMessage,
+  getMessage,
+  listChannelMessages,
+  listDecisions,
+  listInboundReferences,
+  listOutboundReferences,
+  postMessage,
+  undecideMessage,
+  type DecidedMessage,
+  type EditedMessage,
+  type PostedMessage,
+} from './messages.js';
 import { getNodeBrief, type NodeBrief, type NodeBriefOptions } from './brief.js';
 import { authorize, type OperationContext } from './context.js';
 import { readNodeCorpus, type NodeCorpus } from './corpus.js';
@@ -95,32 +178,57 @@ import type { Workflow } from '@lattice/schema';
 export interface LatticeServiceOptions {
   db: Database;
   /**
-   * Defaults to `allowAllAuthenticated`. Injectable so tests can assert that every method really
-   * does consult the seam, and so a future scoped implementation is a constructor argument
-   * rather than a rewrite.
+   * Override the policy.
+   *
+   * Omitted — which is what production does — every operation gets `rolePolicy()` bound to the
+   * calling principal's live path grants. Supplied, the given authorizer is used verbatim for
+   * every operation and no grants are loaded: that is how the deny-all sweep in
+   * `test/authorize.test.ts` proves the seam is consulted, and how a deployment that has never
+   * invited anybody can ask for `allowAllAuthenticated` by name.
    */
   authorizer?: Authorizer;
 }
 
 export class LatticeService {
   readonly #db: Database;
-  readonly #authorizer: Authorizer;
+  /** Null means "build the real policy per operation". See `LatticeServiceOptions.authorizer`. */
+  readonly #authorizer: Authorizer | null;
+  /**
+   * Per-instance, in-process, and therefore per-server-process. See `LoginThrottle` for what
+   * that does and does not protect.
+   */
+  readonly #loginThrottle = new LoginThrottle();
 
   constructor(options: LatticeServiceOptions) {
     this.#db = options.db;
-    this.#authorizer = options.authorizer ?? allowAllAuthenticated;
+    this.#authorizer = options.authorizer ?? null;
   }
 
-  /** Escape hatch for composing several operations into one transaction. */
-  context(principal: Principal, exec: Executor = this.#db): OperationContext {
-    return { exec, principal, authorizer: this.#authorizer };
+  /**
+   * Build the context an operation runs in, loading the policy's inputs once.
+   *
+   * Async because a contractor's decision depends on their live `path_grant` rows and
+   * `Authorizer` is synchronous by design — 35 call sites inside this package call it in the
+   * middle of transactions, and an async seam would put a round trip on every read in the
+   * system. So the grants are loaded here, once, and bound into the authorizer. An admin or a
+   * member never causes that query: their decisions do not read a grant.
+   */
+  async context(principal: Principal, exec: Executor = this.#db): Promise<OperationContext> {
+    if (this.#authorizer !== null) {
+      return { exec, principal, authorizer: this.#authorizer };
+    }
+    const grants =
+      principal.role === 'contractor' ? await loadLiveGrants(exec, principal.id) : EMPTY_GRANTS;
+    return { exec, principal, authorizer: rolePolicy(grants) };
   }
 
   async transaction<T>(
     principal: Principal,
     fn: (ctx: OperationContext) => Promise<T>,
   ): Promise<T> {
-    return this.#db.transaction(async (tx) => fn(this.context(principal, tx)));
+    // The grants are loaded inside the transaction, so a decision and the write it permits see
+    // the same snapshot of `path_grant`.
+    return this.#db.transaction(async (tx) => fn(await this.context(principal, tx)));
   }
 
   // -------------------------------------------------------------------------
@@ -129,7 +237,7 @@ export class LatticeService {
 
   /** By id, or by path with alias resolution (§7.3). */
   async getNode(principal: Principal, ref: NodeRef): Promise<ResolvedNode> {
-    return getNode(this.context(principal), nodeRefSchema.parse(ref));
+    return getNode(await this.context(principal), nodeRefSchema.parse(ref));
   }
 
   async listChildren(
@@ -138,7 +246,7 @@ export class LatticeService {
     options?: Partial<{ includeArchived: boolean }>,
   ): Promise<Node[]> {
     return listChildren(
-      this.context(principal),
+      await this.context(principal),
       nodeRefSchema.parse(ref),
       listChildrenOptionsSchema.parse(options ?? {}),
     );
@@ -148,7 +256,7 @@ export class LatticeService {
     principal: Principal,
     options?: Partial<{ includeArchived: boolean }>,
   ): Promise<Node[]> {
-    return listRoots(this.context(principal), listChildrenOptionsSchema.parse(options ?? {}));
+    return listRoots(await this.context(principal), listChildrenOptionsSchema.parse(options ?? {}));
   }
 
   async getSubtree(
@@ -157,7 +265,7 @@ export class LatticeService {
     options?: Partial<{ depth: number; includeArchived: boolean }>,
   ): Promise<SubtreeNode[]> {
     return getSubtree(
-      this.context(principal),
+      await this.context(principal),
       nodeRefSchema.parse(ref),
       getSubtreeOptionsSchema.parse(options ?? {}),
     );
@@ -172,7 +280,7 @@ export class LatticeService {
     ref: NodeRef,
     options?: NodeBriefOptions,
   ): Promise<NodeBrief> {
-    return getNodeBrief(this.context(principal), nodeRefSchema.parse(ref), options ?? {});
+    return getNodeBrief(await this.context(principal), nodeRefSchema.parse(ref), options ?? {});
   }
 
   /**
@@ -183,7 +291,7 @@ export class LatticeService {
    * read, so an index built from it inherits the same door every other read passes through.
    */
   async readNodeCorpus(principal: Principal): Promise<NodeCorpus> {
-    return readNodeCorpus(this.context(principal));
+    return readNodeCorpus(await this.context(principal));
   }
 
   // -------------------------------------------------------------------------
@@ -243,7 +351,7 @@ export class LatticeService {
   }
 
   async listFacets(principal: Principal, ref: NodeRef): Promise<NodeFacet[]> {
-    return listFacets(this.context(principal), nodeRefSchema.parse(ref));
+    return listFacets(await this.context(principal), nodeRefSchema.parse(ref));
   }
 
   // -------------------------------------------------------------------------
@@ -261,7 +369,7 @@ export class LatticeService {
   }
 
   async listEdges(principal: Principal, ref: NodeRef, options?: ListEdgesOptions): Promise<Edge[]> {
-    return listEdges(this.context(principal), nodeRefSchema.parse(ref), options);
+    return listEdges(await this.context(principal), nodeRefSchema.parse(ref), options);
   }
 
   // -------------------------------------------------------------------------
@@ -269,17 +377,17 @@ export class LatticeService {
   // -------------------------------------------------------------------------
 
   async getWorkflow(principal: Principal, id: string): Promise<Workflow> {
-    authorize(this.context(principal), 'read', null);
+    authorize(await this.context(principal), 'read', null);
     return loadWorkflow(this.#db, id);
   }
 
   async getWorkflowByKey(principal: Principal, key: string): Promise<Workflow> {
-    authorize(this.context(principal), 'read', null);
+    authorize(await this.context(principal), 'read', null);
     return loadWorkflowByKey(this.#db, key);
   }
 
   async listWorkflows(principal: Principal): Promise<Workflow[]> {
-    authorize(this.context(principal), 'read', null);
+    authorize(await this.context(principal), 'read', null);
     return listWorkflows(this.#db);
   }
 
@@ -299,7 +407,7 @@ export class LatticeService {
   // -------------------------------------------------------------------------
 
   async listNodeKinds(principal: Principal): Promise<NodeKind[]> {
-    authorize(this.context(principal), 'read', null);
+    authorize(await this.context(principal), 'read', null);
     return listNodeKinds(this.#db);
   }
 
@@ -314,13 +422,17 @@ export class LatticeService {
    * Assignment is by UUID and humans pick by name, so every client that can set an assignee
    * needs this list. It is a read like any other and goes through the same authorization seam.
    */
-  async listPrincipals(principal: Principal): Promise<Principal[]> {
-    authorize(this.context(principal), 'read', null);
-    return listPrincipals(this.#db);
+  async listPrincipals(principal: Principal, query?: unknown): Promise<Principal[]> {
+    authorize(await this.context(principal), 'read', null);
+    const parsed = listPrincipalsQuerySchema.parse(query ?? {});
+    return listPrincipals(this.#db, {
+      includeDisabled: parsed.includeDisabled,
+      ...(parsed.role === undefined ? {} : { role: parsed.role }),
+    });
   }
 
   async listFacetVocabulary(principal: Principal): Promise<FacetVocabularyEntry[]> {
-    authorize(this.context(principal), 'read', null);
+    authorize(await this.context(principal), 'read', null);
     return listFacetVocabulary(this.#db);
   }
 
@@ -347,19 +459,250 @@ export class LatticeService {
    * `/events` endpoint, and an agent's `changelog` tool all resume from.
    */
   async listEvents(principal: Principal, options?: ListEventsFilter): Promise<Event[]> {
-    authorize(this.context(principal), 'read', null);
+    authorize(await this.context(principal), 'read', null);
     return listEvents(this.#db, options ?? {});
   }
 
   /** Hydration for the realtime adapter, whose `NOTIFY` payloads carry an envelope only. */
   async getEventsBySeq(principal: Principal, seqs: readonly bigint[]): Promise<Event[]> {
-    authorize(this.context(principal), 'read', null);
+    authorize(await this.context(principal), 'read', null);
     return getEventsBySeq(this.#db, seqs);
   }
 
   /** Highest issued `seq`, or null on an empty log. */
   async maxEventSeq(principal: Principal): Promise<bigint | null> {
-    authorize(this.context(principal), 'read', null);
+    authorize(await this.context(principal), 'read', null);
     return maxEventSeq(this.#db);
   }
+
+  // -------------------------------------------------------------------------
+  // Auth — the two methods with no actor
+  // -------------------------------------------------------------------------
+  //
+  // `register` and `login` take no `Principal`, unlike every other method on this class. That is
+  // not an omission to be tidied up later: they are the operations that PRODUCE a principal, and
+  // giving them a caller would mean inventing one. Every other method below them takes an actor
+  // and authorizes.
+
+  /** Has anybody claimed this instance? The one fact an unauthenticated client may learn. */
+  async isInstanceClaimed(): Promise<boolean> {
+    return isInstanceClaimed(this.#db);
+  }
+
+  /**
+   * Create an account and sign it in.
+   *
+   * With `instance_claim` empty this needs no invite and produces an admin; after that it needs
+   * a live invite and takes its role from it. One transaction either way.
+   */
+  async register(input: unknown, meta: SessionMeta = {}): Promise<RegisteredPrincipal> {
+    const parsed = registerInputSchema.parse(input);
+    return this.#db.transaction(async (tx) => registerPrincipal(tx, parsed, meta));
+  }
+
+  /**
+   * Verify a handle and password and open a session.
+   *
+   * Returns a result rather than throwing, because the refusal belongs to the adapter: a 401
+   * with an envelope over HTTP, something else anywhere else. The throttle is this service
+   * instance's, and is in-process only — see `LoginThrottle`.
+   */
+  async login(input: unknown, meta: SessionMeta = {}): Promise<LoginResult> {
+    const parsed = loginInputSchema.parse(input);
+    return login(this.#db, parsed, this.#loginThrottle, meta);
+  }
+
+  // -------------------------------------------------------------------------
+  // Auth — your own account
+  // -------------------------------------------------------------------------
+
+  async logout(
+    principal: Principal,
+    input: unknown,
+    currentSessionId: string | null,
+  ): Promise<{ revoked: number }> {
+    const parsed = logoutInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => logout(ctx, parsed, currentSessionId));
+  }
+
+  async listSessions(principal: Principal): Promise<Session[]> {
+    return listOwnSessions(await this.context(principal));
+  }
+
+  async revokeSession(principal: Principal, id: string): Promise<{ revoked: boolean }> {
+    const parsed = uuidSchema.parse(id);
+    return this.transaction(principal, (ctx) => revokeOwnSession(ctx, parsed));
+  }
+
+  async changePassword(
+    principal: Principal,
+    input: unknown,
+    currentSessionId: string | null,
+  ): Promise<{ sessionsRevoked: number }> {
+    const parsed = changePasswordInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => changePassword(ctx, parsed, currentSessionId));
+  }
+
+  // -------------------------------------------------------------------------
+  // Auth — invites, roles, and grants. All `admin`.
+  // -------------------------------------------------------------------------
+
+  async createInvite(principal: Principal, input: unknown): Promise<CreatedInvite> {
+    const parsed = createInviteInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => createInvite(ctx, parsed));
+  }
+
+  async listInvites(principal: Principal, query?: unknown): Promise<Invite[]> {
+    const parsed = listInvitesQuerySchema.parse(query ?? {});
+    return listInvites(await this.context(principal), parsed);
+  }
+
+  async revokeInvite(
+    principal: Principal,
+    input: unknown,
+  ): Promise<{ invite: Invite; eventSeq: bigint }> {
+    const parsed = revokeInviteInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => revokeInvite(ctx, parsed));
+  }
+
+  async setPrincipalRole(
+    principal: Principal,
+    input: unknown,
+  ): Promise<{ principal: Principal; eventSeq: bigint }> {
+    const parsed = setPrincipalRoleInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => setPrincipalRole(ctx, parsed));
+  }
+
+  async setPrincipalDisabled(
+    principal: Principal,
+    input: unknown,
+  ): Promise<{ principal: Principal; sessionsRevoked: number; eventSeq: bigint }> {
+    const parsed = setPrincipalDisabledInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => setPrincipalDisabled(ctx, parsed));
+  }
+
+  // -------------------------------------------------------------------------
+  // Chat
+  // -------------------------------------------------------------------------
+  //
+  // Every write here is one transaction: the message, its `message_reference` rows, and every
+  // event they emit commit together or not at all. That matters more for chat than it does
+  // elsewhere, because a reference row that outlived its message would put a mention on a node
+  // page pointing at nothing, and a `reference.created` without its row would light up a
+  // notification for a mention that does not exist.
+
+  async postMessage(principal: Principal, input: unknown): Promise<PostedMessage> {
+    const parsed = postMessageInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => postMessage(ctx, parsed));
+  }
+
+  async editMessage(principal: Principal, input: unknown): Promise<EditedMessage> {
+    const parsed = editMessageInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => editMessage(ctx, parsed));
+  }
+
+  async deleteMessage(
+    principal: Principal,
+    input: unknown,
+  ): Promise<{ message: Message; eventSeq: bigint }> {
+    const parsed = deleteMessageInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => deleteMessage(ctx, parsed));
+  }
+
+  /** Promote a message to a pinned Decision. `write` on the channel's node — see `messages.ts`. */
+  async decideMessage(principal: Principal, input: unknown): Promise<DecidedMessage> {
+    const parsed = decideMessageInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => decideMessage(ctx, parsed));
+  }
+
+  async undecideMessage(principal: Principal, input: unknown): Promise<DecidedMessage> {
+    const parsed = undecideMessageInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => undecideMessage(ctx, parsed));
+  }
+
+  async getMessage(principal: Principal, id: string): Promise<Message> {
+    return getMessage(await this.context(principal), uuidSchema.parse(id));
+  }
+
+  async listChannelMessages(
+    principal: Principal,
+    ref: NodeRef,
+    query?: unknown,
+  ): Promise<MessagePage> {
+    const parsed = listChannelMessagesQuerySchema.parse(query ?? {});
+    return listChannelMessages(await this.context(principal), nodeRefSchema.parse(ref), parsed);
+  }
+
+  async listDecisions(principal: Principal, ref: NodeRef, query?: unknown): Promise<DecisionPage> {
+    const parsed = listDecisionsQuerySchema.parse(query ?? {});
+    return listDecisions(await this.context(principal), nodeRefSchema.parse(ref), parsed);
+  }
+
+  /** Mentions pointing AT a node, from any channel in the tree. */
+  async listInboundReferences(
+    principal: Principal,
+    ref: NodeRef,
+    query?: unknown,
+  ): Promise<InboundReferencePage> {
+    const parsed = listInboundReferencesQuerySchema.parse(query ?? {});
+    return listInboundReferences(await this.context(principal), nodeRefSchema.parse(ref), parsed);
+  }
+
+  /** Mentions made BY one message. */
+  async listOutboundReferences(
+    principal: Principal,
+    messageId: string,
+  ): Promise<OutboundReference[]> {
+    return listOutboundReferences(await this.context(principal), uuidSchema.parse(messageId));
+  }
+
+  async getChannelSettings(principal: Principal, ref: NodeRef): Promise<ChannelSettings> {
+    return getChannelSettings(await this.context(principal), nodeRefSchema.parse(ref));
+  }
+
+  async setChannelDigest(
+    principal: Principal,
+    input: unknown,
+  ): Promise<{ settings: ChannelSettings; eventSeq: bigint }> {
+    const parsed = setChannelDigestInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => setChannelDigest(ctx, parsed));
+  }
+
+  /** A read-side rollup over a node's descendant channels. Never a merge of message rows. */
+  async getChannelDigest(principal: Principal, ref: NodeRef, query?: unknown): Promise<DigestPage> {
+    const parsed = channelDigestQuerySchema.parse(query ?? {});
+    return getChannelDigest(await this.context(principal), nodeRefSchema.parse(ref), parsed);
+  }
+
+  async markChannelRead(principal: Principal, input: unknown): Promise<ReadReceipt> {
+    const parsed = markChannelReadInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => markChannelRead(ctx, parsed));
+  }
+
+  async listUnread(principal: Principal, query?: unknown): Promise<ChannelUnread[]> {
+    const parsed = listUnreadQuerySchema.parse(query ?? {});
+    return listUnread(await this.context(principal), parsed);
+  }
+
+  // -------------------------------------------------------------------------
+  // Grants
+  // -------------------------------------------------------------------------
+
+  async createPathGrant(principal: Principal, input: unknown): Promise<GrantChange> {
+    const parsed = createPathGrantInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => createPathGrant(ctx, parsed));
+  }
+
+  async revokePathGrant(principal: Principal, input: unknown): Promise<GrantChange> {
+    const parsed = revokePathGrantInputSchema.parse(input);
+    return this.transaction(principal, (ctx) => revokePathGrant(ctx, parsed));
+  }
+
+  async listPathGrants(principal: Principal, query?: unknown): Promise<PathGrant[]> {
+    const parsed = listPathGrantsQuerySchema.parse(query ?? {});
+    return listPathGrants(await this.context(principal), parsed);
+  }
 }
+
+/** Shared empty list, so the common path allocates nothing. */
+const EMPTY_GRANTS: readonly LiveGrant[] = Object.freeze([]);

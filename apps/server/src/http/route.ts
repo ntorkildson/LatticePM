@@ -1,11 +1,13 @@
+import type { CookieSerializeOptions } from '@fastify/cookie';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import type { Principal } from '@lattice/schema';
+import type { Principal, Session } from '@lattice/schema';
 import type { z, ZodTypeAny } from 'zod';
 import { ValidationError } from '@lattice/core';
-import { toHttpError } from '../errors.js';
+import { toHttpError, UnauthenticatedError } from '../errors.js';
 import { claim, complete, hashRequest, release } from '../idempotency.js';
 import type { AppDeps } from '../deps.js';
 import { extractBearer } from '../auth.js';
+import { SESSION_COOKIE, clearedCookieOptions, extractSessionCookie } from '../session-cookie.js';
 
 /**
  * One route definition, used twice.
@@ -47,9 +49,38 @@ export interface RouteSpec<
   errors?: number[];
   /** Honours `Idempotency-Key`. Every write endpoint should. */
   idempotent?: boolean;
-  /** Skips authentication. Health, readiness, and the spec itself. */
+  /**
+   * Skips authentication.
+   *
+   * Only the operations named in `PUBLIC_OPERATIONS` may set this, and `Router.add` throws at
+   * registration time if anything else does. That is the difference between "these five routes
+   * happen to be public" and "these five routes are the public ones": a sixth cannot become
+   * public by somebody copying a route object, because the server will refuse to start.
+   */
   isPublic?: boolean;
 }
+
+/**
+ * Every route that may be reached without a credential. There are five, and there is a reason
+ * for each one.
+ *
+ *   health, ready       liveness and readiness probes, which run before anything has a token
+ *   authStatus          the pre-sign-in probe: is this instance claimed, is it in dev mode. Two
+ *                       booleans and nothing else — deliberately not "does the handle nate
+ *                       exist", which would be an enumeration oracle
+ *   register, login     the operations that PRODUCE a credential and therefore cannot require one
+ *
+ * `/openapi.json` and `/docs` are also unauthenticated, but they are registered directly on
+ * Fastify rather than through this Router — a document that describes the routes cannot be one
+ * of them without describing itself.
+ */
+export const PUBLIC_OPERATIONS: ReadonlySet<string> = new Set([
+  'health',
+  'ready',
+  'authStatus',
+  'register',
+  'login',
+]);
 
 export interface RouteContext<
   PS extends ZodTypeAny | undefined,
@@ -60,14 +91,34 @@ export interface RouteContext<
   query: Infer<QS, Record<string, unknown>>;
   body: Infer<BS, undefined>;
   principal: Principal;
+  /**
+   * The session this call arrived on, or null.
+   *
+   * Null for a bearer token and for dev mode. A handler that needs "which session am I" — logout,
+   * change-password, the session list's `currentSessionId` — reads this rather than looking one
+   * up, because there is nothing to look one up by.
+   */
+  session: Session | null;
   request: FastifyRequest;
   deps: AppDeps;
 }
+
+/**
+ * A cookie to write on the way out.
+ *
+ * Route handlers do not get a `reply` — that is what keeps them three lines and keeps response
+ * shaping in one place — so a handler that needs to set a cookie says so as data and the Router
+ * serialises it through `@fastify/cookie`.
+ */
+export type CookieDirective =
+  | { action: 'set'; name: string; value: string; options: CookieSerializeOptions }
+  | { action: 'clear'; name: string; options: CookieSerializeOptions };
 
 export interface RouteResult {
   status?: number;
   body: unknown;
   headers?: Record<string, string>;
+  cookies?: CookieDirective[];
 }
 
 export type RouteHandler<
@@ -100,6 +151,14 @@ export class Router {
     QS extends ZodTypeAny | undefined = undefined,
     BS extends ZodTypeAny | undefined = undefined,
   >(spec: RouteSpec<PS, QS, BS>, handler: RouteHandler<PS, QS, BS>): void {
+    if (spec.isPublic === true && !PUBLIC_OPERATIONS.has(spec.operationId)) {
+      throw new Error(
+        `route '${spec.operationId}' is marked isPublic but is not in PUBLIC_OPERATIONS ` +
+          `(apps/server/src/http/route.ts). Making a route unauthenticated is a decision that ` +
+          `belongs in that list, next to the reason each of the others is on it.`,
+      );
+    }
+
     this.routes.push({
       spec: spec as RouteSpec<
         ZodTypeAny | undefined,
@@ -137,13 +196,28 @@ export class Router {
     request: FastifyRequest,
     reply: FastifyReply,
   ): Promise<void> {
-    // Header only. `?token=` is accepted on `/ws` because a browser WebSocket cannot set
-    // headers; there is no such excuse for an HTTP request, and a credential in a query string
-    // ends up in every access log between here and the client.
-    const principal =
-      spec.isPublic === true
-        ? ANONYMOUS
-        : await this.deps.authenticator.authenticate(extractBearer(request.headers.authorization));
+    // A bearer header or a session cookie. `?token=` is accepted on `/ws` because a browser
+    // WebSocket cannot set headers; there is no such excuse for an HTTP request, and a credential
+    // in a query string ends up in every access log between here and the client.
+    let caller: { principal: Principal; session: Session | null };
+    if (spec.isPublic === true) {
+      caller = { principal: ANONYMOUS, session: null };
+    } else {
+      try {
+        caller = await this.deps.authenticator.authenticate({
+          bearer: extractBearer(request.headers.authorization),
+          sessionToken: extractSessionCookie(request),
+        });
+      } catch (error) {
+        // A cookie that no longer resolves is dead weight the browser would otherwise present on
+        // every request until it expires. Clearing it here turns a permanent 401 into a sign-in.
+        if (error instanceof UnauthenticatedError && extractSessionCookie(request) !== null) {
+          void reply.clearCookie(SESSION_COOKIE, clearedCookieOptions(request));
+        }
+        throw error;
+      }
+    }
+    const principal = caller.principal;
 
     const params = (spec.params?.parse(request.params) ?? request.params) as Infer<
       PS,
@@ -204,7 +278,15 @@ export class Router {
 
     let result: RouteResult;
     try {
-      result = await handler({ params, query, body, principal, request, deps: this.deps });
+      result = await handler({
+        params,
+        query,
+        body,
+        principal,
+        session: caller.session,
+        request,
+        deps: this.deps,
+      });
     } catch (error) {
       if (key !== null) await release(this.deps.db, { principalId: principal.id, key });
       throw error;
@@ -228,6 +310,16 @@ export class Router {
     for (const [name, value] of Object.entries(result.headers ?? {})) {
       void reply.header(name, value);
     }
+    // After the idempotency record, on purpose: a replayed response reproduces the stored body
+    // and status but must NOT reissue a session cookie, because the secret it carried belongs to
+    // the request that first ran.
+    for (const cookie of result.cookies ?? []) {
+      if (cookie.action === 'set') {
+        void reply.setCookie(cookie.name, cookie.value, cookie.options);
+      } else {
+        void reply.clearCookie(cookie.name, cookie.options);
+      }
+    }
     await reply.status(status).send(serialised);
   }
 }
@@ -244,6 +336,9 @@ const ANONYMOUS: Principal = {
   kind: 'service',
   handle: 'anonymous',
   displayName: 'Anonymous',
+  /** The least capable role there is. Nothing ever asks, and if something starts asking it should
+   *  get the answer that grants nothing rather than the answer that reads well. */
+  role: 'contractor',
   createdAt: new Date(0),
   disabledAt: null,
 };

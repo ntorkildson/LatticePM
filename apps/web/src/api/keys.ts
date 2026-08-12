@@ -18,4 +18,33 @@ export const queryKeys = {
   workflows: () => ['workflows'] as const,
   nodeKinds: () => ['nodeKinds'] as const,
   facetVocabulary: () => ['facetVocabulary'] as const,
+
+  /**
+   * Auth.
+   *
+   * `authSession` is the app's gate: `null` in the cache means "not signed in", which is a
+   * different thing from "not asked yet" (`undefined`). Nothing else may write it — see
+   * `useSession`.
+   */
+  authStatus: () => ['auth', 'status'] as const,
+  authSession: () => ['auth', 'session'] as const,
+
+  /**
+   * Chat.
+   *
+   * `messages` is keyed by the channel's node id and by `threadTs`, because a thread is a
+   * separate page of the same channel rather than a slice of one already loaded. Both are matched
+   * by their prefix when an event says the channel moved.
+   */
+  messages: (nodeId: string, threadTs: string | null = null) =>
+    ['messages', nodeId, threadTs] as const,
+  decisions: (nodeId: string) => ['decisions', nodeId] as const,
+  /** Inbound: what other channels have said *about* this node. */
+  references: (nodeId: string) => ['references', nodeId] as const,
+  digest: (nodeId: string) => ['digest', nodeId] as const,
+  channelSettings: (nodeId: string) => ['channelSettings', nodeId] as const,
+  /** One list for the whole tree, so it is not keyed by node. */
+  unread: () => ['unread'] as const,
+  /** Server-side message search, keyed by the query text the palette typed. */
+  messageSearch: (q: string) => ['messageSearch', q] as const,
 };

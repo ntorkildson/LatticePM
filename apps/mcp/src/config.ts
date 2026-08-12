@@ -46,6 +46,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): McpConfig {
   if (authMode !== 'token' && authMode !== 'dev') {
     throw new Error(`LATTICE_AUTH_MODE must be 'token' or 'dev', got '${authMode}'`);
   }
+  // The same refusal `apps/server/src/config.ts` makes, for the same reason: a dev escape hatch
+  // that survives into production is a back door. `LATTICE_MCP_TOKEN` is untouched — this closes
+  // only the no-token path, which is the one that skips authentication entirely.
+  if (authMode === 'dev' && env.NODE_ENV === 'production') {
+    throw new Error(
+      'LATTICE_AUTH_MODE=dev skips authentication and is refused under NODE_ENV=production. Mint a token with `pnpm --filter @lattice/server token` and set LATTICE_MCP_TOKEN.',
+    );
+  }
 
   const transport = (env.LATTICE_MCP_TRANSPORT ?? 'stdio') as McpTransportKind;
   if (transport !== 'stdio' && transport !== 'http') {

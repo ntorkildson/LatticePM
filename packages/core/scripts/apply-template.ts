@@ -61,6 +61,10 @@ try {
     kind: 'service',
     handle: 'template-applier',
     displayName: 'Template applier',
+    // Applying a template creates workflows, node kinds, and facet keys, and all three are
+    // `admin` actions under the M2 role policy. A `member` here would fail on the first
+    // workflow with a permission error that says nothing about templates.
+    role: 'admin',
   });
 
   const result = await applyTemplate(service, principal, template);

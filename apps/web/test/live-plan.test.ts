@@ -96,3 +96,142 @@ describe('planInvalidation', () => {
     expect(new Set(keys).size).toBe(keys.length);
   });
 });
+
+/**
+ * Chat, over the same socket and the same planner.
+ *
+ * The two facts worth pinning are structural rather than cosmetic: a message event names the
+ * *channel*, and `channel.id IS node.id`, so the id on the event is already the id the message
+ * queries are keyed by; and a reference event names the **target**, which is the entire mechanism
+ * by which a mention crosses channels. Getting the second one backwards would invalidate the
+ * poster's panes and leave the mentioned node stale — the exact failure the design avoids.
+ */
+describe('planInvalidation, chat', () => {
+  it('refreshes the channel, the digests and the unread rollup when a message is posted', () => {
+    const plan = planInvalidation(
+      event('message.posted', { message_id: 'm', channel_id: 'n1', excerpt: 'hi' }),
+      unknownParent,
+    );
+    expect(plan).toContainEqual({ kind: 'messages', nodeId: 'n1' });
+    expect(plan).toContainEqual({ kind: 'events', nodeId: 'n1' });
+    expect(plan).toContainEqual({ kind: 'digests' });
+    expect(plan).toContainEqual({ kind: 'unread' });
+    // Not the node itself: a message does not change what the node *is*.
+    expect(plan).not.toContainEqual({ kind: 'node', nodeId: 'n1' });
+  });
+
+  it('refreshes the pinned Decisions and the node’s brief when one is promoted', () => {
+    for (const kind of ['message.decided', 'message.undecided']) {
+      const plan = planInvalidation(event(kind, { message_id: 'm' }), unknownParent);
+      expect(plan).toContainEqual({ kind: 'decisions', nodeId: 'n1' });
+      expect(plan).toContainEqual({ kind: 'messages', nodeId: 'n1' });
+      // A Decision is part of the brief, so the node reads differently now.
+      expect(plan).toContainEqual({ kind: 'node', nodeId: 'n1' });
+    }
+  });
+
+  it('drops a deleted message from the Decisions list as well as the channel', () => {
+    const plan = planInvalidation(event('message.deleted', { message_id: 'm' }), unknownParent);
+    expect(plan).toContainEqual({ kind: 'messages', nodeId: 'n1' });
+    expect(plan).toContainEqual({ kind: 'decisions', nodeId: 'n1' });
+    expect(plan).toContainEqual({ kind: 'unread' });
+  });
+
+  it('invalidates the Decisions on an edit only when the message is one', () => {
+    expect(
+      planInvalidation(event('message.edited', { message_id: 'm' }), unknownParent),
+    ).not.toContainEqual({ kind: 'decisions', nodeId: 'n1' });
+
+    expect(
+      planInvalidation(
+        event('message.edited', { message_id: 'm', is_decision: true }),
+        unknownParent,
+      ),
+    ).toContainEqual({ kind: 'decisions', nodeId: 'n1' });
+  });
+
+  /**
+   * The two message events that change what a MENTIONED node shows without emitting a reference
+   * event of their own. An edit that keeps a mention emits nothing for it — nothing appeared or
+   * disappeared — and a soft delete keeps the reference rows, so neither produces a
+   * `reference.created` or `reference.removed`. `reference_targets` on the message event is the
+   * only notice the mentioned node gets, and without it a Mentions view left open shows the old
+   * text, or a mention whose sentence has been deleted.
+   */
+  it('refreshes a mentioned node’s Mentions view when the mentioning message is edited or deleted', () => {
+    const edited = planInvalidation(
+      event('message.edited', { message_id: 'm', reference_targets: ['target', 'other'] }),
+      unknownParent,
+    );
+    expect(edited).toContainEqual({ kind: 'references', nodeId: 'target' });
+    expect(edited).toContainEqual({ kind: 'references', nodeId: 'other' });
+
+    const deleted = planInvalidation(
+      event('message.deleted', { message_id: 'm', reference_targets: ['target'] }),
+      unknownParent,
+    );
+    expect(deleted).toContainEqual({ kind: 'references', nodeId: 'target' });
+
+    // A message that mentioned nothing invalidates nobody's mentions.
+    expect(
+      planInvalidation(event('message.deleted', { message_id: 'm' }), unknownParent),
+    ).not.toContainEqual({ kind: 'references', nodeId: 'n1' });
+  });
+
+  it('sends a reference to the TARGET’s panes, never the poster’s', () => {
+    // `event.node_id` is the target; `source_channel_id` is where it was typed.
+    const plan = planInvalidation(
+      event(
+        'reference.created',
+        { target_node_id: 'target', source_channel_id: 'source', source_path: 'Game.Combat' },
+        'target',
+      ),
+      unknownParent,
+    );
+    expect(plan).toContainEqual({ kind: 'references', nodeId: 'target' });
+    expect(plan).toContainEqual({ kind: 'events', nodeId: 'target' });
+    expect(plan).not.toContainEqual({ kind: 'references', nodeId: 'source' });
+    expect(plan).not.toContainEqual({ kind: 'messages', nodeId: 'source' });
+  });
+
+  it('does the same for a reference that was removed by an edit', () => {
+    const plan = planInvalidation(
+      event('reference.removed', { target_node_id: 'target' }, 'target'),
+      unknownParent,
+    );
+    expect(plan).toContainEqual({ kind: 'references', nodeId: 'target' });
+  });
+
+  it('refreshes the channel settings and every open digest when the flag is flipped', () => {
+    const plan = planInvalidation(
+      event('channel.digest.changed', { channel_id: 'n1', digest_descendants: true }),
+      unknownParent,
+    );
+    expect(plan).toContainEqual({ kind: 'channelSettings', nodeId: 'n1' });
+    expect(plan).toContainEqual({ kind: 'digests' });
+  });
+
+  it('refreshes the directory when an account appears or changes role', () => {
+    for (const kind of [
+      'principal.registered',
+      'principal.role.changed',
+      'principal.disabled',
+      'principal.enabled',
+    ]) {
+      expect(planInvalidation(event(kind, { handle: 'dana' }, null), unknownParent)).toEqual([
+        { kind: 'principals' },
+      ]);
+    }
+  });
+
+  it('dedupes the id-less kinds too, rather than invalidating digests three times', () => {
+    const plan = planInvalidation(
+      event('message.posted', { message_id: 'm' }),
+      unknownParent,
+    ).concat(planInvalidation(event('message.posted', { message_id: 'm2' }), unknownParent));
+    // Each plan is deduped on its own; two events legitimately produce two plans.
+    const single = planInvalidation(event('message.deleted', {}), unknownParent);
+    expect(single.filter((item) => item.kind === 'digests')).toHaveLength(1);
+    expect(plan.length).toBeGreaterThan(0);
+  });
+});

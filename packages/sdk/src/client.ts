@@ -1,14 +1,59 @@
+import { z } from 'zod';
 import {
   archivedNodesWireSchema,
+  authSessionWireSchema,
+  authStatusSchema,
   createdEdgeWireSchema,
+  createdInviteWireSchema,
   createdNodeWireSchema,
   decodeEdge,
   decodeEvent,
+  decodeInvite,
   decodeNode,
   decodeNodeBrief,
   decodeNodeFacet,
+  decodePathGrant,
   decodePrincipal,
+  decodeSession,
+  channelSettingsChangeWireSchema,
+  channelSettingsWireSchema,
+  decidedMessageWireSchema,
+  decisionPageWireSchema,
+  decodeChannelSettings,
+  decodeChannelUnread,
+  decodeDigestEntry,
+  decodeInboundReference,
+  decodeMessage,
+  decodeOutboundReference,
+  digestPageWireSchema,
+  editedMessageWireSchema,
+  inboundReferencePageWireSchema,
+  messagePageWireSchema,
+  messageWireSchema,
+  outboundReferenceListWireSchema,
+  postedMessageWireSchema,
+  readReceiptWireSchema,
+  unreadListWireSchema,
+  type ChannelSettings,
+  type ChannelUnread,
+  type DecisionPage,
+  type DigestPage,
+  type InboundReferencePage,
+  type MarkChannelReadInput,
+  type Message,
+  type MessageBody,
+  type MessagePage,
+  type OutboundReference,
+  type PageOrder,
+  type PostMessageInput,
+  type SetChannelDigestInput,
+  type MessageWire,
   edgeListWireSchema,
+  inviteListWireSchema,
+  pathGrantListWireSchema,
+  pathGrantWireSchema,
+  registeredPrincipalWireSchema,
+  sessionListWireSchema,
   eventAckWireSchema,
   eventPageWireSchema,
   facetChangeWireSchema,
@@ -33,6 +78,23 @@ import {
   workflowListWireSchema,
   workflowSchema,
   type AddFacetValuesInput,
+  type changePasswordInputSchema,
+  type createInviteInputSchema,
+  type AuthSession,
+  type AuthSessionWire,
+  type AuthStatus,
+  type CreatePathGrantInput,
+  type CreatedInvite,
+  type Invite,
+  type InviteStatus,
+  type LoginInput,
+  type LogoutInput,
+  type PathGrant,
+  type PrincipalRole,
+  type RegisterInput,
+  type Session,
+  type SetPrincipalDisabledInput,
+  type SetPrincipalRoleInput,
   type CreateEdgeInput,
   type CreateFacetKeyInput,
   type CreateNodeInput,
@@ -71,6 +133,21 @@ function refSegment(ref: NodeRefLike): string {
   return encodeURIComponent('id' in ref ? ref.id : ref.path);
 }
 
+/**
+ * A `NodeRefLike` as the object shape a request BODY carries.
+ *
+ * `refSegment` is the same idea for a URL segment, where the server discriminates. In a body the
+ * shape has to be discriminated here, by the same rule the server uses: a UUID contains hyphens
+ * and no dots, a path is dot-separated and its segments may not begin with a hyphen, and no
+ * string is both.
+ */
+function toNodeRef(ref: NodeRefLike): NodeRef {
+  if (typeof ref !== 'string') return ref;
+  return UUID_PATTERN.test(ref) ? { id: ref } : { path: ref };
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export interface SubtreeEntry {
   node: Node;
   depth: number;
@@ -89,6 +166,42 @@ export interface EventPage {
   events: Event[];
   /** Pass back as `afterSeq`. Null when the log has been read to its end. */
   nextCursor: bigint | null;
+}
+
+/**
+ * What posting returns.
+ *
+ * `unresolvedReferences` is the half nobody expects and the half that matters: `#path` tokens
+ * that parsed but named no node. The message still posted — a mention of something that does not
+ * exist yet is a normal thing to type — and the composer renders those as plain text and says so.
+ */
+export interface PostedMessage {
+  message: Message;
+  references: OutboundReference[];
+  unresolvedReferences: string[];
+  eventSeq: bigint;
+}
+
+export interface EditedMessage {
+  message: Message;
+  references: OutboundReference[];
+  unresolvedReferences: string[];
+  /** The edit itself, then one per reference added or removed. */
+  eventSeqs: bigint[];
+}
+
+export interface DecidedMessage {
+  message: Message;
+  /** The decision this one replaced, already carrying its `supersededBy`. */
+  superseded: Message | null;
+  eventSeq: bigint;
+}
+
+export interface ReadReceipt {
+  channelId: string;
+  lastReadAt: Date;
+  lastReadMessageId: string | null;
+  unread: number;
 }
 
 /**
@@ -345,9 +458,202 @@ export class LatticeClient {
     },
 
     /** The directory, for an assignee picker. Disabled principals included; filter them yourself. */
-    list: async (): Promise<Principal[]> => {
-      const response = await this.http.request('GET', '/principals', principalListWireSchema);
+    list: async (
+      options: { includeDisabled?: boolean; role?: PrincipalRole } = {},
+    ): Promise<Principal[]> => {
+      const response = await this.http.request('GET', '/principals', principalListWireSchema, {
+        query: { includeDisabled: options.includeDisabled, role: options.role },
+      });
       return response.data.principals.map(decodePrincipal);
+    },
+
+    /** Admin. Refused if it would remove the last admin — there is no other way back in. */
+    setRole: async (input: SetPrincipalRoleInput, options?: RequestOptions): Promise<Principal> => {
+      const response = await this.http.request('POST', '/principals/role', principalWireSchema, {
+        body: input,
+        ...(options === undefined ? {} : { options }),
+      });
+      return decodePrincipal(response.data);
+    },
+
+    /** Admin. Disabling revokes every live session for that account in the same transaction. */
+    setDisabled: async (
+      input: SetPrincipalDisabledInput,
+      options?: RequestOptions,
+    ): Promise<Principal> => {
+      const response = await this.http.request(
+        'POST',
+        '/principals/disabled',
+        principalWireSchema,
+        { body: input, ...(options === undefined ? {} : { options }) },
+      );
+      return decodePrincipal(response.data);
+    },
+  };
+
+  // -------------------------------------------------------------------------
+  // Auth
+  // -------------------------------------------------------------------------
+
+  /**
+   * Sign in, sign out, and manage your own account.
+   *
+   * The session token is never visible here. It arrives as an httpOnly cookie, which a browser
+   * stores itself and a Node process stores in `HttpClient`'s small jar — either way nothing in
+   * this file ever holds the secret, which is the point of a cookie over a bearer token.
+   *
+   * `api_token` bearer credentials are untouched and still work everywhere: `setToken()` and
+   * these methods are two doors into the same API, not alternatives.
+   */
+  readonly auth = {
+    /**
+     * What a sign-in screen needs before anybody has signed in. Unauthenticated.
+     *
+     * `instanceClaimed: false` means `register()` needs no invite token and will produce an
+     * admin. Deliberately not "does this handle exist" — that would be an enumeration oracle.
+     */
+    status: async (): Promise<AuthStatus> => {
+      const response = await this.http.request('GET', '/auth/status', authStatusSchema);
+      return response.data;
+    },
+
+    register: async (
+      input: RegisterInput,
+      options?: RequestOptions,
+    ): Promise<{ principal: Principal; claimedInstance: boolean; eventSeq: bigint }> => {
+      const response = await this.http.request(
+        'POST',
+        '/auth/register',
+        registeredPrincipalWireSchema,
+        { body: input, ...(options === undefined ? {} : { options }) },
+      );
+      return {
+        principal: decodePrincipal(response.data.principal),
+        claimedInstance: response.data.claimedInstance,
+        eventSeq: BigInt(response.data.eventSeq),
+      };
+    },
+
+    login: async (input: LoginInput): Promise<AuthSession> => {
+      const response = await this.http.request('POST', '/auth/login', authSessionWireSchema, {
+        body: input,
+      });
+      return decodeAuthSession(response.data);
+    },
+
+    /** `everywhere: true` revokes every live session for this principal. */
+    logout: async (input: Partial<LogoutInput> = {}): Promise<{ revoked: number }> => {
+      const response = await this.http.request('POST', '/auth/logout', logoutResultSchema, {
+        body: { everywhere: input.everywhere ?? false },
+      });
+      this.http.clearCookies();
+      return response.data;
+    },
+
+    /** Who you are and on what. `session` is null for a bearer token and in dev mode. */
+    session: async (): Promise<AuthSession> => {
+      const response = await this.http.request('GET', '/auth/session', authSessionWireSchema);
+      return decodeAuthSession(response.data);
+    },
+
+    sessions: async (): Promise<{ sessions: Session[]; currentSessionId: string | null }> => {
+      const response = await this.http.request('GET', '/auth/sessions', sessionListWireSchema);
+      return {
+        sessions: response.data.sessions.map(decodeSession),
+        currentSessionId: response.data.currentSessionId,
+      };
+    },
+
+    revokeSession: async (id: string, options?: RequestOptions): Promise<{ revoked: boolean }> => {
+      const response = await this.http.request(
+        'DELETE',
+        `/auth/sessions/${encodeURIComponent(id)}`,
+        revokeSessionResultSchema,
+        options === undefined ? {} : { options },
+      );
+      return response.data;
+    },
+
+    changePassword: async (input: ChangePasswordArgs): Promise<{ sessionsRevoked: number }> => {
+      const response = await this.http.request(
+        'POST',
+        '/auth/password',
+        changePasswordResultSchema,
+        { body: input },
+      );
+      return response.data;
+    },
+  };
+
+  // -------------------------------------------------------------------------
+  // Invites and grants — admin
+  // -------------------------------------------------------------------------
+
+  readonly invites = {
+    /**
+     * Mint one. The returned `token` is the only copy: hand it over out of band.
+     *
+     * There is no second way to read it, by design — `Invite` has no token field, so no list or
+     * get could ever grow one.
+     */
+    create: async (input: CreateInviteArgs, options?: RequestOptions): Promise<CreatedInvite> => {
+      const response = await this.http.request('POST', '/invites', createdInviteWireSchema, {
+        body: input,
+        ...(options === undefined ? {} : { options }),
+      });
+      return {
+        invite: decodeInvite(response.data.invite),
+        token: response.data.token,
+        eventSeq: BigInt(response.data.eventSeq),
+      };
+    },
+
+    list: async (options: { status?: InviteStatus } = {}): Promise<Invite[]> => {
+      const response = await this.http.request('GET', '/invites', inviteListWireSchema, {
+        query: { status: options.status },
+      });
+      return response.data.invites.map(decodeInvite);
+    },
+
+    revoke: async (id: string, options?: RequestOptions): Promise<{ eventSeq: bigint }> => {
+      const response = await this.http.request('POST', '/invites/revoke', eventAckWireSchema, {
+        body: { id },
+        ...(options === undefined ? {} : { options }),
+      });
+      return { eventSeq: BigInt(response.data.eventSeq) };
+    },
+  };
+
+  /**
+   * Per-subtree grants: the only thing that widens what a contractor may change.
+   *
+   * Additive only. There is no deny grant and `read` is not grantable, because everyone
+   * authenticated reads everything — see `packages/core/src/authorize.ts`.
+   */
+  readonly grants = {
+    create: async (input: CreatePathGrantInput, options?: RequestOptions): Promise<PathGrant> => {
+      const response = await this.http.request('POST', '/grants', pathGrantWireSchema, {
+        body: input,
+        ...(options === undefined ? {} : { options }),
+      });
+      return decodePathGrant(response.data);
+    },
+
+    list: async (
+      options: { principalId?: string; includeRevoked?: boolean } = {},
+    ): Promise<PathGrant[]> => {
+      const response = await this.http.request('GET', '/grants', pathGrantListWireSchema, {
+        query: { principalId: options.principalId, includeRevoked: options.includeRevoked },
+      });
+      return response.data.grants.map(decodePathGrant);
+    },
+
+    revoke: async (id: string, options?: RequestOptions): Promise<{ eventSeq: bigint }> => {
+      const response = await this.http.request('POST', '/grants/revoke', eventAckWireSchema, {
+        body: { id },
+        ...(options === undefined ? {} : { options }),
+      });
+      return { eventSeq: BigInt(response.data.eventSeq) };
     },
   };
 
@@ -465,6 +771,285 @@ export class LatticeClient {
         { query: { kind: query.kind, direction: query.direction } },
       );
       return response.data.edges.map(decodeEdge);
+    },
+  };
+
+  // -------------------------------------------------------------------------
+  // Chat
+  // -------------------------------------------------------------------------
+
+  /**
+   * A node's channel.
+   *
+   * Every method takes a node — a UUID, a dot path, or a `NodeRef` — because `channel.id IS
+   * node.id` and there is no channel identifier to hold instead. The page-returning methods hand
+   * back an opaque `nextCursor`; feed it straight back as `cursor` and never parse it (`page.ts`
+   * in `@lattice/schema` says why).
+   */
+  readonly chat = {
+    /**
+     * Post a message.
+     *
+     * `references` comes back resolved and `unresolvedReferences` lists the `#path` tokens that
+     * matched no node — the composer needs both, because a mention typo is the single most likely
+     * thing to go wrong with chat and finding out on the next page load is finding out too late.
+     */
+    post: async (
+      input: Omit<PostMessageInput, 'channel'> & { channel: NodeRefLike },
+      options?: RequestOptions,
+    ): Promise<PostedMessage> => {
+      const response = await this.http.request('POST', '/messages', postedMessageWireSchema, {
+        body: { ...input, channel: toNodeRef(input.channel) },
+        ...(options === undefined ? {} : { options }),
+      });
+      return {
+        message: decodeMessage(response.data.message),
+        references: response.data.references.map(decodeOutboundReference),
+        unresolvedReferences: response.data.unresolvedReferences,
+        eventSeq: BigInt(response.data.eventSeq),
+      };
+    },
+
+    /** Replace a message's body. The author's own only. */
+    edit: async (
+      id: string,
+      body: MessageBody,
+      options?: RequestOptions,
+    ): Promise<EditedMessage> => {
+      const response = await this.http.request(
+        'PATCH',
+        `/messages/${encodeURIComponent(id)}`,
+        editedMessageWireSchema,
+        { body: { body }, ...(options === undefined ? {} : { options }) },
+      );
+      return {
+        message: decodeMessage(response.data.message),
+        references: response.data.references.map(decodeOutboundReference),
+        unresolvedReferences: response.data.unresolvedReferences,
+        eventSeqs: response.data.eventSeqs.map((seq) => BigInt(seq)),
+      };
+    },
+
+    /** Soft delete. The author's own, or an admin's call. */
+    delete: async (id: string, options?: RequestOptions): Promise<bigint> => {
+      const response = await this.http.request(
+        'DELETE',
+        `/messages/${encodeURIComponent(id)}`,
+        eventAckWireSchema,
+        options === undefined ? {} : { options },
+      );
+      return BigInt(response.data.eventSeq);
+    },
+
+    get: async (id: string): Promise<Message> => {
+      const response = await this.http.request(
+        'GET',
+        `/messages/${encodeURIComponent(id)}`,
+        messageWireSchema,
+      );
+      return decodeMessage(response.data);
+    },
+
+    /** Pin a message as a Decision. `write` on the node, not `post` — see the route description. */
+    decide: async (
+      id: string,
+      input: { note?: string; supersedes?: string } = {},
+      options?: RequestOptions,
+    ): Promise<DecidedMessage> => {
+      const response = await this.http.request(
+        'POST',
+        `/messages/${encodeURIComponent(id)}/decide`,
+        decidedMessageWireSchema,
+        { body: input, ...(options === undefined ? {} : { options }) },
+      );
+      return decodeDecided(response.data);
+    },
+
+    undecide: async (id: string, options?: RequestOptions): Promise<DecidedMessage> => {
+      const response = await this.http.request(
+        'POST',
+        `/messages/${encodeURIComponent(id)}/undecide`,
+        decidedMessageWireSchema,
+        { body: {}, ...(options === undefined ? {} : { options }) },
+      );
+      return decodeDecided(response.data);
+    },
+
+    /** One page of a channel. Omit `threadTs` for the top level, supply it for that thread. */
+    messages: async (
+      ref: NodeRefLike,
+      query: {
+        limit?: number;
+        cursor?: string;
+        order?: PageOrder;
+        threadTs?: string;
+        includeDeleted?: boolean;
+      } = {},
+    ): Promise<MessagePage> => {
+      const response = await this.http.request(
+        'GET',
+        `/nodes/${refSegment(ref)}/messages`,
+        messagePageWireSchema,
+        { query: { ...query } },
+      );
+      return {
+        messages: response.data.messages.map(decodeMessage),
+        nextCursor: response.data.nextCursor,
+        hasMore: response.data.hasMore,
+      };
+    },
+
+    decisions: async (
+      ref: NodeRefLike,
+      query: {
+        limit?: number;
+        cursor?: string;
+        includeDescendants?: boolean;
+        includeSuperseded?: boolean;
+      } = {},
+    ): Promise<DecisionPage> => {
+      const response = await this.http.request(
+        'GET',
+        `/nodes/${refSegment(ref)}/decisions`,
+        decisionPageWireSchema,
+        {
+          query: {
+            limit: query.limit,
+            cursor: query.cursor,
+            includeDescendants: query.includeDescendants,
+            includeSuperseded: query.includeSuperseded,
+          },
+        },
+      );
+      return {
+        decisions: response.data.decisions.map(decodeMessage),
+        nextCursor: response.data.nextCursor,
+        hasMore: response.data.hasMore,
+      };
+    },
+
+    /** What has been said about this node, from any channel in the tree. */
+    inboundReferences: async (
+      ref: NodeRefLike,
+      query: { limit?: number; cursor?: string; includeDescendants?: boolean } = {},
+    ): Promise<InboundReferencePage> => {
+      const response = await this.http.request(
+        'GET',
+        `/nodes/${refSegment(ref)}/references`,
+        inboundReferencePageWireSchema,
+        {
+          query: {
+            limit: query.limit,
+            cursor: query.cursor,
+            includeDescendants: query.includeDescendants,
+          },
+        },
+      );
+      return {
+        references: response.data.references.map(decodeInboundReference),
+        nextCursor: response.data.nextCursor,
+        hasMore: response.data.hasMore,
+      };
+    },
+
+    /** The nodes one message mentions. */
+    outboundReferences: async (id: string): Promise<OutboundReference[]> => {
+      const response = await this.http.request(
+        'GET',
+        `/messages/${encodeURIComponent(id)}/references`,
+        outboundReferenceListWireSchema,
+      );
+      return response.data.references.map(decodeOutboundReference);
+    },
+
+    /**
+     * Recent activity across a node's subtree.
+     *
+     * A read-side view, never a merge: the parent's own channel stays exactly its own whether or
+     * not the digest is on. `digestDescendants` on the response reports whether this node opted
+     * in, which is what tells a client to merge the rollup into its channel view by default.
+     */
+    digest: async (
+      ref: NodeRefLike,
+      query: {
+        limit?: number;
+        cursor?: string;
+        descendantsOnly?: boolean;
+        includeDeleted?: boolean;
+      } = {},
+    ): Promise<DigestPage> => {
+      const response = await this.http.request(
+        'GET',
+        `/nodes/${refSegment(ref)}/digest`,
+        digestPageWireSchema,
+        {
+          query: {
+            limit: query.limit,
+            cursor: query.cursor,
+            descendantsOnly: query.descendantsOnly,
+            includeDeleted: query.includeDeleted,
+          },
+        },
+      );
+      return {
+        entries: response.data.entries.map(decodeDigestEntry),
+        digestDescendants: response.data.digestDescendants,
+        nextCursor: response.data.nextCursor,
+        hasMore: response.data.hasMore,
+      };
+    },
+
+    channelSettings: async (ref: NodeRefLike): Promise<ChannelSettings> => {
+      const response = await this.http.request(
+        'GET',
+        `/nodes/${refSegment(ref)}/channel`,
+        channelSettingsWireSchema,
+      );
+      return decodeChannelSettings(response.data);
+    },
+
+    setDigest: async (
+      input: Omit<SetChannelDigestInput, 'node'> & { node: NodeRefLike },
+      options?: RequestOptions,
+    ): Promise<{ settings: ChannelSettings; eventSeq: bigint }> => {
+      const response = await this.http.request(
+        'POST',
+        '/channels/digest',
+        channelSettingsChangeWireSchema,
+        {
+          body: { ...input, node: toNodeRef(input.node) },
+          ...(options === undefined ? {} : { options }),
+        },
+      );
+      return {
+        settings: decodeChannelSettings(response.data.settings),
+        eventSeq: BigInt(response.data.eventSeq),
+      };
+    },
+
+    /** Move your read cursor. Omit `messageId` for "everything currently in this channel". */
+    markRead: async (
+      input: Omit<MarkChannelReadInput, 'channel'> & { channel: NodeRefLike },
+      options?: RequestOptions,
+    ): Promise<ReadReceipt> => {
+      const response = await this.http.request('POST', '/channels/read', readReceiptWireSchema, {
+        body: { ...input, channel: toNodeRef(input.channel) },
+        ...(options === undefined ? {} : { options }),
+      });
+      return {
+        channelId: response.data.channelId,
+        lastReadAt: new Date(response.data.lastReadAt),
+        lastReadMessageId: response.data.lastReadMessageId,
+        unread: response.data.unread,
+      };
+    },
+
+    /** Every channel you are behind on. Unpaginated and capped. */
+    unread: async (query: { under?: string; limit?: number } = {}): Promise<ChannelUnread[]> => {
+      const response = await this.http.request('GET', '/unread', unreadListWireSchema, {
+        query: { under: query.under, limit: query.limit },
+      });
+      return response.data.channels.map(decodeChannelUnread);
     },
   };
 
@@ -661,6 +1246,48 @@ function decodeMove(wire: {
     toPath: wire.toPath,
     rewritten: wire.rewritten,
     eventSeq: BigInt(wire.eventSeq),
+  };
+}
+
+/**
+ * Two argument types taken as a schema's INPUT rather than its output.
+ *
+ * `CreateInviteInput` and `ChangePasswordInput` are `z.infer`, which is the shape AFTER Zod
+ * applies defaults — so a caller would have to pass `expiresInDays` and `revokeOtherSessions`
+ * explicitly to satisfy the type, which is precisely what having a default is supposed to avoid.
+ * `z.input` is the shape a caller actually writes.
+ */
+type CreateInviteArgs = z.input<typeof createInviteInputSchema>;
+type ChangePasswordArgs = z.input<typeof changePasswordInputSchema>;
+
+/**
+ * Three response shapes that exist only as a route's return value.
+ *
+ * They are declared here rather than in `@lattice/schema` because nothing decodes them — no
+ * `Date`, no `bigint`, no domain object — so a wire schema and a codec pair would be two more
+ * names for `{ revoked: number }`. Anything a client has to decode lives in the schema package.
+ */
+const logoutResultSchema = z.object({ revoked: z.number().int().min(0) });
+const revokeSessionResultSchema = z.object({ revoked: z.boolean() });
+const changePasswordResultSchema = z.object({ sessionsRevoked: z.number().int().min(0) });
+
+/** Both decision endpoints answer with the same shape. */
+function decodeDecided(wire: {
+  message: MessageWire;
+  superseded: MessageWire | null;
+  eventSeq: string;
+}): DecidedMessage {
+  return {
+    message: decodeMessage(wire.message),
+    superseded: wire.superseded === null ? null : decodeMessage(wire.superseded),
+    eventSeq: BigInt(wire.eventSeq),
+  };
+}
+
+function decodeAuthSession(wire: AuthSessionWire): AuthSession {
+  return {
+    principal: decodePrincipal(wire.principal),
+    session: wire.session === null ? null : decodeSession(wire.session),
   };
 }
 

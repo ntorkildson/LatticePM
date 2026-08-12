@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { isValidNodePath, maskCodeRegions, parseNodeReferences } from '../src/references.js';
+import {
+  isValidNodePath,
+  maskCodeRegions,
+  parseNodeReferences,
+  scanInlineReferences,
+} from '../src/references.js';
 
 describe('parseNodeReferences — inline references', () => {
   it('finds a single inline reference', () => {
@@ -231,5 +236,67 @@ describe('isValidNodePath', () => {
     ['Game/Inventory', false],
   ])('%s -> %s', (value, expected) => {
     expect(isValidNodePath(value)).toBe(expected);
+  });
+});
+
+/**
+ * The same acceptance rule, with the offsets kept.
+ *
+ * `parseNodeReferences` answers "which nodes does this mention" and throws the positions away.
+ * A renderer needs them — to draw `#Game.Inventory.UI` as a link and the prose around it as
+ * prose — and the whole point of exposing this rather than letting a UI run its own regex is
+ * that the two can never disagree about which characters were accepted.
+ */
+describe('scanInlineReferences', () => {
+  it('reports the exact span the parser accepted', () => {
+    const text = 'blocked on #Game.Inventory.UI today';
+    expect(scanInlineReferences(text)).toEqual([{ start: 11, end: 29, path: 'Game.Inventory.UI' }]);
+    expect(text.slice(11, 29)).toBe('#Game.Inventory.UI');
+  });
+
+  it('starts at the `#`, including when the reference opens the string', () => {
+    expect(scanInlineReferences('#Game is first')).toEqual([{ start: 0, end: 5, path: 'Game' }]);
+  });
+
+  it('leaves a sentence-ending full stop out of the span', () => {
+    const text = 'shipped in #Game.Combat.';
+    const [span] = scanInlineReferences(text);
+    expect(text.slice(span!.start, span!.end)).toBe('#Game.Combat');
+  });
+
+  it('offsets index the ORIGINAL string, not the masked one', () => {
+    // The masking is length-preserving precisely so this holds; a `#` inside the code span is
+    // skipped without shifting anything after it.
+    const text = 'run `git rebase #Nope` then #Game.Combat';
+    const spans = scanInlineReferences(text);
+    expect(spans).toHaveLength(1);
+    expect(text.slice(spans[0]!.start, spans[0]!.end)).toBe('#Game.Combat');
+  });
+
+  it('agrees with parseNodeReferences about what is a reference', () => {
+    const text = [
+      'closes #1234 and #Game..UI are not references',
+      '#Game.Inventory.UI and #Tech are',
+      '```',
+      '# Game.Combat is a heading',
+      '```',
+    ].join('\n');
+    expect(scanInlineReferences(text).map((span) => span.path)).toEqual([
+      'Game.Inventory.UI',
+      'Tech',
+    ]);
+    expect(parseNodeReferences(text, { trailerKeys: [] }).map((ref) => ref.path)).toEqual([
+      'Game.Inventory.UI',
+      'Tech',
+    ]);
+  });
+
+  it('keeps duplicates, because a renderer draws every occurrence', () => {
+    // `parseNodeReferences` dedupes by path; this does not, and must not.
+    expect(scanInlineReferences('#Game and #Game again').map((s) => s.path)).toEqual([
+      'Game',
+      'Game',
+    ]);
+    expect(parseNodeReferences('#Game and #Game again').map((r) => r.path)).toEqual(['Game']);
   });
 });

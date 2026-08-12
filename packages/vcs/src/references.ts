@@ -145,6 +145,50 @@ function maskInlineCode(message: string): string {
   return out;
 }
 
+/** One inline `#path` token, with where it sits in the ORIGINAL string. */
+export interface InlineReferenceSpan {
+  /** Index of the `#`. */
+  start: number;
+  /** Index one past the last character of the accepted path. */
+  end: number;
+  /** The path as written, trailing prose punctuation already trimmed. */
+  path: string;
+}
+
+/**
+ * Every inline `#path` in a message, with its offsets.
+ *
+ * The offsets are the reason this exists separately from `parseNodeReferences`, which answers
+ * "which nodes does this mention" and throws the positions away. A renderer needs them: to draw
+ * `#Game.Inventory.UI` as a link and the prose around it as prose, it has to know exactly which
+ * characters the parser accepted — and a UI that ran its own regex would eventually draw a link
+ * over something the server did not record, or fail to draw one it did.
+ *
+ * Offsets index the original string. `maskCodeRegions` is length-preserving precisely so that
+ * stays true: a `#` inside a fence or a code span is skipped without shifting anything after it.
+ */
+export function scanInlineReferences(message: string): InlineReferenceSpan[] {
+  const masked = maskCodeRegions(message);
+  const spans: InlineReferenceSpan[] = [];
+
+  REFERENCE_TOKEN.lastIndex = 0;
+  let match = REFERENCE_TOKEN.exec(masked);
+  while (match !== null) {
+    const raw = match[2] ?? '';
+    // Trailing dots and hyphens are prose, not path: "closes #Game.Inventory." ends a sentence.
+    const trimmed = raw.replace(/[.-]+$/, '');
+    if (isValidNodePath(trimmed)) {
+      // `match[1]` is the single character of context the pattern consumed before the `#`, empty
+      // at the start of the string.
+      const start = match.index + (match[1] ?? '').length;
+      spans.push({ start, end: start + 1 + trimmed.length, path: trimmed });
+    }
+    match = REFERENCE_TOKEN.exec(masked);
+  }
+
+  return spans;
+}
+
 /**
  * Parse both reference forms out of a message.
  *
@@ -179,18 +223,12 @@ export function parseNodeReferences(
   return references;
 }
 
+/**
+ * Already masked, so `scanInlineReferences` masking again is idempotent — masking replaces code
+ * with spaces, and there is no code left in the output to find. One acceptance rule, one place.
+ */
 function parseInline(masked: string): string[] {
-  const found: string[] = [];
-  REFERENCE_TOKEN.lastIndex = 0;
-  let match = REFERENCE_TOKEN.exec(masked);
-  while (match !== null) {
-    const raw = match[2] ?? '';
-    // Trailing dots and hyphens are prose, not path: "closes #Game.Inventory." ends a sentence.
-    const trimmed = raw.replace(/[.-]+$/, '');
-    if (isValidNodePath(trimmed)) found.push(trimmed);
-    match = REFERENCE_TOKEN.exec(masked);
-  }
-  return found;
+  return scanInlineReferences(masked).map((span) => span.path);
 }
 
 function parseTrailers(masked: string, trailerKeys: string[]): string[] {

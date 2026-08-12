@@ -125,6 +125,51 @@ export function describeRollup(rollup: StateRollup): string {
 }
 
 /**
+ * Unread, arranged for a tree that is mostly collapsed.
+ *
+ * `GET /unread` answers per channel, and a channel is a node — but a tree row only exists for a
+ * node whose ancestors are expanded, and most of them are not. So a badge keyed on the node id
+ * alone would be invisible in exactly the case that matters: somebody is talking six levels down
+ * a branch you have not opened, which is the whole reason to want the badge.
+ *
+ * Two maps, therefore. `own` is what was said in this node's own channel. `below` is everything
+ * said strictly beneath it, computed by walking each unread channel's ancestor paths — cheap,
+ * because the unread list is capped and a path carries its own ancestry, and it never touches the
+ * tree or the server.
+ *
+ * A collapsed row shows both, and they stay distinguishable: this is not a rollup that adds a
+ * child's conversation to a parent's. The parent's channel holds only its own messages, and the
+ * badge says the same thing the channel does.
+ */
+export interface UnreadIndex {
+  /** Node id → unread in that node's own channel. */
+  own: Map<string, number>;
+  /** Node path → unread strictly below that path. */
+  below: Map<string, number>;
+}
+
+export function indexUnread(
+  entries: readonly { channelId: string; path: string; unread: number }[],
+): UnreadIndex {
+  const own = new Map<string, number>();
+  const below = new Map<string, number>();
+
+  for (const entry of entries) {
+    if (entry.unread <= 0) continue;
+    own.set(entry.channelId, entry.unread);
+
+    const segments = entry.path.split('.');
+    // Every strict ancestor: `Game.Combat.HUD` credits `Game` and `Game.Combat`, not itself.
+    for (let depth = 1; depth < segments.length; depth += 1) {
+      const ancestor = segments.slice(0, depth).join('.');
+      below.set(ancestor, (below.get(ancestor) ?? 0) + entry.unread);
+    }
+  }
+
+  return { own, below };
+}
+
+/**
  * Where a node would land among its siblings for a given drop.
  *
  * Returns the pair of sort keys the new key must sit between, which is all `sortKeyBetween`

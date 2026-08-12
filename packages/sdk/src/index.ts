@@ -6,6 +6,10 @@ export {
   type SubtreeEntry,
   type EventPage,
   type MoveResult,
+  type PostedMessage,
+  type EditedMessage,
+  type DecidedMessage,
+  type ReadReceipt,
 } from './client.js';
 
 export { LatticeApiError } from './errors.js';
@@ -29,24 +33,57 @@ export {
  * it, not a copy.
  */
 export type {
+  AuthSession,
+  AuthStatus,
+  ChangePasswordInput,
   CreateEdgeInput,
+  CreateInviteInput,
   CreateNodeInput,
   CreateNodeKindInput,
+  CreatePathGrantInput,
   CreateWorkflowInput,
+  CreatedInvite,
+  ChannelSettings,
+  ChannelUnread,
+  DecisionPage,
+  DigestEntry,
+  DigestPage,
+  InboundReference,
+  InboundReferencePage,
+  MarkChannelReadInput,
+  Message,
+  MessageBlock,
+  MessageBody,
+  MessagePage,
+  MessageReference,
+  OutboundReference,
+  PostMessageInput,
+  SetChannelDigestInput,
   Edge,
   EdgeKind,
   Event,
   EventKind,
   FacetVocabularyEntry,
+  GrantableAction,
   Health,
+  Invite,
+  InviteStatus,
+  LoginInput,
+  LogoutInput,
   Node,
   NodeFacet,
   NodeKind,
   NodeRef,
   PatchNodeInput,
+  PathGrant,
   Principal,
+  PrincipalRole,
+  RegisterInput,
   SearchResponse,
   SearchResult,
+  Session,
+  SetPrincipalDisabledInput,
+  SetPrincipalRoleInput,
   StateCategory,
   StateRollup,
   SubtreeNode,
@@ -56,6 +93,24 @@ export type {
 } from '@lattice/schema';
 
 export { STATE_CATEGORIES, LIVE_CATEGORIES, CLOSED_CATEGORIES } from '@lattice/schema';
+
+/**
+ * The chat vocabulary a composer needs before it can build a body.
+ *
+ * `MESSAGE_TEXT_FIELDS` is the registry `jsonb_block_text()` collects: a block that carries its
+ * text under a key not on that list produces a message nobody can find, and the failure is
+ * silent. `MESSAGE_MAX_BLOCKS` is the ceiling on one write.
+ */
+export { MESSAGE_TEXT_FIELDS, MESSAGE_MAX_BLOCKS, PAGE_LIMIT_MAX } from '@lattice/schema';
+
+/**
+ * The auth vocabulary a client renders directly.
+ *
+ * `PRINCIPAL_ROLES` for a role picker, `GRANTABLE_ACTIONS` for a grant editor (note the absence
+ * of `read` — that is the design, not a gap), and `PASSWORD_MIN_LENGTH` so a form can say the
+ * rule before the server refuses it.
+ */
+export { PRINCIPAL_ROLES, GRANTABLE_ACTIONS, PASSWORD_MIN_LENGTH } from '@lattice/schema';
 
 /**
  * Sibling ordering, for a client that drags rows around.

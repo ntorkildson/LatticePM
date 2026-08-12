@@ -152,12 +152,21 @@ describe('message table (D3 — shape only)', () => {
 });
 
 describe('channel', () => {
+  // `digest_descendants` arrived with 0005. The invariant this test guards is unchanged and is
+  // the reason the full column list is pinned rather than sampled: `channel` may grow settings,
+  // and it may never grow an identifier. A `channel_id` or a `node_id` column here would mean
+  // channel.id had stopped being node.id, and every "the channel is the node" assumption in the
+  // codebase would be quietly wrong.
   it('has no identifier of its own — its primary key is the node id', async () => {
     const result = await h.db.execute<{ column_name: string }>(sql`
       SELECT column_name FROM information_schema.columns
        WHERE table_name = 'channel' ORDER BY ordinal_position
     `);
-    expect(result.rows.map((r) => r.column_name)).toEqual(['id', 'created_at']);
+    expect(result.rows.map((r) => r.column_name)).toEqual([
+      'id',
+      'created_at',
+      'digest_descendants',
+    ]);
   });
 });
 

@@ -1,5 +1,11 @@
 import { z } from 'zod';
-import { nodeRefSchema, pathSchema, slugSchema, uuidSchema } from './primitives.js';
+import {
+  nodeRefSchema,
+  pathSchema,
+  queryFlagSchema,
+  slugSchema,
+  uuidSchema,
+} from './primitives.js';
 import { edgeKindSchema } from './edge.js';
 import { seqCursorSchema } from './search.js';
 import { stateKeySchema } from './workflow.js';
@@ -211,8 +217,14 @@ export const searchQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(50),
   cursor: z.string().optional(),
   kind: searchResultKindSchema.optional(),
-  /** Archived work is excluded by default; it is rarely what a search is looking for. */
-  includeArchived: z.coerce.boolean().optional(),
+  /**
+   * Archived work is excluded by default; it is rarely what a search is looking for.
+   *
+   * `queryFlagSchema`, never `z.coerce.boolean()` — see the comment at its definition. This flag
+   * carried that defect until M2 phase 4: `?includeArchived=false` is `Boolean('false')`, which
+   * is `true`, so a search that asked to exclude archived work silently got more of it.
+   */
+  includeArchived: queryFlagSchema.optional(),
 });
 export type SearchQuery = z.infer<typeof searchQuerySchema>;
 

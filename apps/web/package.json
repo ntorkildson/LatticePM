@@ -17,6 +17,7 @@
     "@lattice/schema": "workspace:*",
     "@lattice/sdk": "workspace:*",
     "@lattice/search": "workspace:*",
+    "@lattice/vcs": "workspace:*",
     "@tanstack/react-query": "^5.101.4",
     "@tanstack/react-virtual": "^3.14.9",
     "react": "^19.2.8",

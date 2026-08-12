@@ -10,11 +10,14 @@ export interface ServerConfig {
   host: string;
   port: number;
   /**
-   * `token` requires a bearer token on every request.
+   * `token` requires a credential on every request — a bearer `api_token` or a session cookie.
    *
-   * `dev` is the escape hatch: unauthenticated requests are treated as `devPrincipal`, so a
-   * developer can curl the API and a fresh checkout can be driven before any token exists. It
-   * logs a warning on every startup because an escape hatch nobody notices is a back door.
+   * `dev` is the escape hatch: an unauthenticated request is treated as `devPrincipal`, which
+   * under the M2 role policy is created as an ADMIN so the local loop can apply templates and
+   * edit the registry. It logs a warning on every startup, and `loadConfig` REFUSES TO START in
+   * this mode when `NODE_ENV=production` — an escape hatch nobody notices is a back door, and one
+   * that can be enabled in production by a stray environment variable is a back door with a
+   * doorbell.
    */
   authMode: 'token' | 'dev';
   /** Handle of the principal `dev` mode resolves to. Created on boot if it does not exist. */
@@ -59,6 +62,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const authMode = (env.LATTICE_AUTH_MODE ?? 'token') as ServerConfig['authMode'];
   if (authMode !== 'token' && authMode !== 'dev') {
     throw new Error(`LATTICE_AUTH_MODE must be 'token' or 'dev', got '${authMode}'`);
+  }
+  // Loud, at startup, and fatal. A server that ran anyway with a warning in a log nobody reads is
+  // how an escape hatch reaches production, and this one grants an admin principal to anybody who
+  // can reach the port.
+  if (authMode === 'dev' && env.NODE_ENV === 'production') {
+    throw new Error(
+      'LATTICE_AUTH_MODE=dev grants an admin principal to every unauthenticated request and is refused under NODE_ENV=production. Unset it, and sign in: the first POST /auth/register on an unclaimed instance creates an admin without an invite.',
+    );
   }
 
   return {

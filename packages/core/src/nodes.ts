@@ -24,6 +24,7 @@ import {
   pgErrorCode,
 } from './errors.js';
 import { appendEvent } from './events.js';
+import { repairGrantPaths } from './grants.js';
 import {
   assertValidSlug,
   childPath,
@@ -547,6 +548,21 @@ export async function moveNode(ctx: OperationContext, input: MoveNodeInput): Pro
     .update(node)
     .set({ parentId: newParentId, slug: newSlug, sortKey: newSortKey, updatedAt: sql`now()` })
     .where(eq(node.id, target.id));
+
+  /**
+   * Repair the path grants over the subtree that just moved.
+   *
+   * `path_grant` stores `node_id` (what the grant means) and `path` (what the authorizer reads,
+   * because a decision runs on every service call and must not join). This UPDATE has rewritten
+   * `node.path` and would otherwise leave every grant at or beneath the moved node pointing at
+   * an address nothing lives at — silently, because a stale path simply stops matching and a
+   * contractor quietly starts being refused the work they were granted.
+   *
+   * It has to be in THIS transaction. A repair that runs after the commit has a window in which
+   * the grant is wrong, and a move that commits while the repair fails is precisely the
+   * corruption this exists to prevent.
+   */
+  await repairGrantPaths(exec, toPath);
 
   const [updated] = await exec.select().from(node).where(eq(node.id, target.id)).limit(1);
   if (!updated) throw new Error(`node ${target.id} vanished during move`);
