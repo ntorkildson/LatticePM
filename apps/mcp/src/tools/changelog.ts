@@ -52,15 +52,15 @@ export function registerChangelogTool(server: McpServer, deps: McpDeps): void {
     },
     async ({ cursor, scope, limit }) => {
       try {
-        const { service, principal, db } = deps;
+        const { service, caller, db } = deps;
 
         let nodeId: string | undefined;
         if (scope !== undefined) {
-          const resolved = await service.getNode(principal, toNodeRef(scope));
+          const resolved = await service.getNode(caller, toNodeRef(scope));
           nodeId = resolved.node.id;
         }
 
-        const events = await service.listEvents(principal, {
+        const events = await service.listEvents(caller, {
           ...(cursor === undefined ? {} : { afterSeq: BigInt(cursor) }),
           ...(nodeId === undefined ? {} : { nodeId, includeSubtree: true }),
           limit,

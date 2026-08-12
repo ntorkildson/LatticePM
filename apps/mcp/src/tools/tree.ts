@@ -42,12 +42,12 @@ export function registerTreeTool(server: McpServer, deps: McpDeps): void {
     },
     async ({ root, depth, includeArchived }) => {
       try {
-        const { service, principal } = deps;
+        const { service, caller } = deps;
 
         if (root === undefined) {
           // No root: the tree has any number of roots under D1, so this lists them with their
           // rollups rather than inventing a synthetic parent to hang them from.
-          const roots = await service.listRoots(principal, { includeArchived });
+          const roots = await service.listRoots(caller, { includeArchived });
           if (roots.length === 0) {
             return textResult(
               'The tree is empty. Nothing has been created yet — see node_create, and read ' +
@@ -57,7 +57,7 @@ export function registerTreeTool(server: McpServer, deps: McpDeps): void {
           const sections: string[] = [];
           for (const rootNode of roots) {
             const subtree = await service.getSubtree(
-              principal,
+              caller,
               { id: rootNode.id },
               { depth, includeArchived },
             );
@@ -76,7 +76,7 @@ export function registerTreeTool(server: McpServer, deps: McpDeps): void {
         }
 
         const ref = toNodeRef(root);
-        const subtree = await service.getSubtree(principal, ref, { depth, includeArchived });
+        const subtree = await service.getSubtree(caller, ref, { depth, includeArchived });
         const assignees = await assigneeHandles(
           deps,
           subtree.map((entry) => entry.node.assigneeId),

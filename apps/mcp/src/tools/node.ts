@@ -39,7 +39,7 @@ function registerNodeGet(server: McpServer, deps: McpDeps): void {
     },
     async ({ node }) => {
       try {
-        const resolved = await deps.service.getNode(deps.principal, toNodeRef(node));
+        const resolved = await deps.service.getNode(deps.caller, toNodeRef(node));
         return jsonResult({
           ...encodeNode(resolved.node),
           ...(resolved.viaAlias ? { resolvedFromAlias: resolved.requestedPath } : {}),
@@ -87,7 +87,7 @@ function registerNodeBrief(server: McpServer, deps: McpDeps): void {
     },
     async ({ node, activityLimit, notableLimit }) => {
       try {
-        const brief = await deps.service.getNodeBrief(deps.principal, toNodeRef(node), {
+        const brief = await deps.service.getNodeBrief(deps.caller, toNodeRef(node), {
           activityLimit,
           notableLimit,
         });
@@ -135,7 +135,7 @@ function registerNodeCreate(server: McpServer, deps: McpDeps): void {
     },
     async ({ parent, title, kind, slug, objective, body, state, assignee }) => {
       try {
-        const { service, principal, db } = deps;
+        const { service, caller, db } = deps;
 
         let assigneeId: string | undefined;
         if (assignee !== undefined) {
@@ -144,7 +144,7 @@ function registerNodeCreate(server: McpServer, deps: McpDeps): void {
             : (await getPrincipalByHandle(db, assignee)).id;
         }
 
-        const created = await service.createNode(principal, {
+        const created = await service.createNode(caller, {
           ...(parent === undefined ? {} : { parent: toNodeRef(parent) }),
           title,
           kind,

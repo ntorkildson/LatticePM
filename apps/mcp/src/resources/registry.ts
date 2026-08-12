@@ -32,11 +32,11 @@ export function registerRegistryResource(server: McpServer, deps: McpDeps): void
       mimeType: 'application/json',
     },
     async (uri) => {
-      const { service, principal } = deps;
+      const { service, caller } = deps;
       const [workflows, kinds, facets] = await Promise.all([
-        service.listWorkflows(principal),
-        service.listNodeKinds(principal),
-        service.listFacetVocabulary(principal),
+        service.listWorkflows(caller),
+        service.listNodeKinds(caller),
+        service.listFacetVocabulary(caller),
       ]);
 
       const workflowById = new Map(workflows.map((workflow) => [workflow.id, workflow.key]));
@@ -48,6 +48,17 @@ export function registerRegistryResource(server: McpServer, deps: McpDeps): void
           'and is:/state: filters use categories so that work in different disciplines can be ' +
           'counted together.',
         stateCategories: ['open', 'active', 'blocked', 'done', 'dropped'],
+        // Said here rather than only in the tool description, because this is the document an
+        // agent reads to CHOOSE a state, and the category is what decides whether the choice
+        // executes or becomes a proposal. Learning that by being refused costs a turn.
+        agentGatedCategories: {
+          categories: ['done', 'dropped'],
+          note:
+            'For an agent principal, moving a node INTO a state in one of these categories is ' +
+            'refused and recorded as a proposal for a human to approve (§8.5). Taking work off ' +
+            'the board is the destructive half; putting it back on is not, so every other ' +
+            'transition applies immediately. The category decides, never the state key.',
+        },
         workflows: workflows.map((workflow) => ({
           key: workflow.key,
           label: workflow.label,
