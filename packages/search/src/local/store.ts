@@ -39,6 +39,7 @@ export class NodeStore {
   /** All facet values joined and lowercased, for the bare-substring scan. */
   readonly facetText: string[] = [];
   readonly assignees: Array<string | null> = [];
+  readonly pms: Array<string | null> = [];
   readonly authors: Array<string | null> = [];
   readonly objectives: string[] = [];
   readonly objectivesLower: string[] = [];
@@ -109,6 +110,7 @@ export class NodeStore {
       this.facets,
       this.facetText,
       this.assignees,
+      this.pms,
       this.authors,
       this.objectives,
       this.objectivesLower,
@@ -155,6 +157,7 @@ export class NodeStore {
     this.facets[row] = doc.facets;
     this.facetText[row] = facetValues.join(' ').toLowerCase();
     this.assignees[row] = doc.assignee;
+    this.pms[row] = doc.pm;
     this.authors[row] = doc.author;
     this.objectives[row] = objective;
     this.objectivesLower[row] = objective.toLowerCase();

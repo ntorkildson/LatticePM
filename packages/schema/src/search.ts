@@ -29,7 +29,7 @@ export type SeqCursor = z.infer<typeof seqCursorSchema>;
  *
  * These are exactly the columns the handover named — `path`, `title`, `state`, `state_category`,
  * `facets_resolved` — plus the identity and the few fields the ranking model and the field
- * filters need: `kind` for `kind:`, `assignee`/`author` for `has:assignee` and `from:`,
+ * filters need: `kind` for `kind:`, `assignee`/`pm`/`author` for `has:assignee`, `has:pm` and `from:`,
  * `updatedAt` for the recency boost and for `before:`/`after:`, `archived` so archived work can
  * be excluded without a second request.
  *
@@ -48,8 +48,13 @@ export const nodeSnapshotRowSchema = z.object({
   stateCategory: stateCategorySchema,
   /** `node.facets_resolved`. `{}` until facet inheritance lands; indexed regardless. */
   facets: z.record(z.array(z.string())),
-  /** Assignee handle, not id — the client index resolves `has:assignee` without a join. */
+  /** Assignee (owner) handle, not id — the client index resolves `has:assignee` without a join. */
   assignee: z.string().nullable(),
+  /**
+   * PM handle, not id. The twin of `assignee`, and a handle for the same reason: `pm:dana` and
+   * `has:pm` have to be answerable in the browser without a principal lookup.
+   */
+  pm: z.string().nullable(),
   /** Creating principal's handle. `from:` matches this for nodes. */
   author: z.string().nullable(),
   objective: z.string().nullable(),
@@ -68,6 +73,7 @@ const columnArrays = {
   stateCategory: z.array(stateCategorySchema),
   facets: z.array(z.record(z.array(z.string()))),
   assignee: z.array(z.string().nullable()),
+  pm: z.array(z.string().nullable()),
   author: z.array(z.string().nullable()),
   objective: z.array(z.string().nullable()),
   updatedAt: z.array(z.number().int()),

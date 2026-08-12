@@ -27,7 +27,26 @@ import { moveNode, resolveNodeRef, setState } from './nodes.js';
  * fails on its state leaves the title unchanged too.
  */
 
-const PLAIN_FIELDS = ['title', 'objective', 'body', 'assigneeId', 'progress', 'ext'] as const;
+/**
+ * The two fields that are an assignment, and the verb they cost.
+ *
+ * `assign` has been in the `Action` union since M1, has been admissible in `path_grant.actions`
+ * since 0004, and has been tested in `authorize.test.ts` since M2 — and until M3 there was not a
+ * single `authorize(ctx, 'assign', …)` call site in the codebase. Changing an assignee authorized
+ * as `write`, which made the verb decorative.
+ *
+ * THIS IS A DELIBERATE TIGHTENING AND IT TAKES SOMETHING AWAY: a contractor holding a `write`
+ * grant over a subtree, and no `assign` grant, can no longer reassign the nodes in it. That is
+ * the correct reading of a verb whose entire purpose is this distinction — "you may do the work
+ * here" and "you may decide whose work it is" are different sentences, and an admin who meant
+ * both says both. Members and admins are unaffected; they hold every verb.
+ */
+const ASSIGNMENT_FIELDS = ['assigneeId', 'pmId'] as const;
+
+/** Everything else on the patch that lands in one UPDATE. These cost `write`, as they always did. */
+const WRITE_FIELDS = ['title', 'objective', 'body', 'progress', 'ext'] as const;
+
+const PLAIN_FIELDS = [...WRITE_FIELDS, ...ASSIGNMENT_FIELDS] as const;
 type PlainField = (typeof PLAIN_FIELDS)[number];
 
 export interface PatchedNode {
@@ -43,22 +62,40 @@ export async function patchNode(
 ): Promise<PatchedNode> {
   const { exec } = ctx;
   const target = (await resolveNodeRef(exec, ref)).node;
-  authorize(ctx, 'write', target);
+
+  /**
+   * Authorized by WHAT THE PATCH TOUCHES, not by one blanket verb.
+   *
+   * Keyed on the fields PRESENT rather than the fields that would actually change, so that a
+   * caller with no authority cannot probe a node by sending values it already holds and reading
+   * which patches succeed. A patch touching both kinds of field needs both verbs; `state` and
+   * `slug` are checked by `setState` and `moveNode`, which is where they are applied.
+   */
+  const touchesAssignment = ASSIGNMENT_FIELDS.some((field) => patch[field] !== undefined);
+  const touchesWrite =
+    WRITE_FIELDS.some((field) => patch[field] !== undefined) ||
+    patch.state !== undefined ||
+    patch.slug !== undefined;
+
+  authorize(ctx, 'read', target);
+  if (touchesWrite) authorize(ctx, 'write', target);
+  if (touchesAssignment) authorize(ctx, 'assign', target);
 
   const eventSeqs: bigint[] = [];
 
-  if (patch.assigneeId !== undefined && patch.assigneeId !== null) {
+  for (const field of ASSIGNMENT_FIELDS) {
+    const id = patch[field];
+    if (id === undefined || id === null) continue;
     // A foreign key violation here would surface as an opaque 500 from a column name; checking
-    // first turns "assignee not found" into what it is.
-    const [assignee] = await exec
+    // first turns "assignee not found" into what it is. Any `kind` of principal is accepted —
+    // an agent can be an owner or a PM (0006 G2).
+    const [found] = await exec
       .select({ id: principal.id })
       .from(principal)
-      .where(eq(principal.id, patch.assigneeId))
+      .where(eq(principal.id, id))
       .limit(1);
-    if (!assignee) {
-      throw new NotFoundError(`principal ${patch.assigneeId} not found`, {
-        assigneeId: patch.assigneeId,
-      });
+    if (!found) {
+      throw new NotFoundError(`principal ${id} not found`, { [field]: id });
     }
   }
 
@@ -67,6 +104,7 @@ export async function patchNode(
     objective?: string | null;
     body?: string | null;
     assigneeId?: string | null;
+    pmId?: string | null;
     progress?: number | null;
     ext?: Record<string, unknown>;
   } = {};

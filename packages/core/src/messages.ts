@@ -26,6 +26,7 @@ import { authorize, type OperationContext } from './context.js';
 import { ForbiddenError, NotFoundError, ValidationError } from './errors.js';
 import { appendEvent } from './events.js';
 import { resolveNodeRef } from './nodes.js';
+import { requireProposal } from './proposal-gate.js';
 import { keysetAnchor, pageFetchLimit, pagePosition, toPage } from './pagination.js';
 
 /**
@@ -590,6 +591,17 @@ export async function deleteMessage(
     // Moderation. Routed through the seam as `admin` rather than compared against
     // `principal.role` here, so there stays exactly one place that decides what a role may do.
     authorize(ctx, 'admin', null);
+
+    // The gate (§8.5), and only on this branch. An agent deleting its OWN message is tidying up
+    // after itself; an agent removing a sentence somebody else said is editing the record of a
+    // conversation, which is exactly the class of act §8.5 exists for. Reachable only for an
+    // agent that is also an admin — the `authorize` above sees to that — which is rare and
+    // precisely the case where the gate earns its keep.
+    requireProposal(ctx, {
+      operation: 'deleteMessage',
+      params: { id: existing.id },
+      target: channelNode,
+    });
   }
 
   if (existing.deletedAt !== null) {
@@ -634,6 +646,57 @@ export async function deleteMessage(
   });
 
   return { message: rowToMessage(row), eventSeq };
+}
+
+/**
+ * Post a `system` message: the service narrating itself into a channel.
+ *
+ * NOT authorized, and that is the point — this is not the caller speaking, it is Lattice saying
+ * that something happened. The caller's own authorization has already been decided by whatever
+ * operation is narrating; making the announcement depend on the caller's `post` verb would mean a
+ * token scoped to `['write']` could perform a gated operation and produce no visible record of it,
+ * which is the one thing an announcement exists to prevent.
+ *
+ * `authorId` is the principal the announcement is ABOUT — the agent that proposed something — so
+ * the channel reads "inv-pm asked to archive this" with the agent's name on it. `class = 'system'`
+ * is what distinguishes it from something the agent said (0006 G4 explains why this is not a new
+ * message class).
+ *
+ * No `#path` reference extraction: a system message describes an operation, and its paths are
+ * rendered text rather than mentions somebody chose to make.
+ */
+export async function postSystemMessage(
+  exec: Executor,
+  input: { channelId: string; authorId: string; body: MessageBody },
+): Promise<{ message: Message; eventSeq: bigint }> {
+  const [row] = await exec
+    .insert(message)
+    .values({
+      channelId: input.channelId,
+      authorId: input.authorId,
+      class: 'system',
+      body: input.body,
+    })
+    .returning();
+  if (!row) throw new Error('system message insert returned no row');
+
+  const posted = rowToMessage(row);
+  const eventSeq = await appendEvent(exec, {
+    actorId: input.authorId,
+    nodeId: input.channelId,
+    kind: 'message.posted',
+    payload: {
+      message_id: posted.id,
+      channel_id: posted.channelId,
+      author_id: posted.authorId,
+      class: posted.class,
+      thread_ts: null,
+      excerpt: messageExcerpt(posted.body),
+      reference_count: 0,
+    },
+  });
+
+  return { message: posted, eventSeq };
 }
 
 // ---------------------------------------------------------------------------

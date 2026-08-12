@@ -222,6 +222,12 @@ function planField(query: Extract<Query, { op: 'field' }>, ctx: PlanContext): Pl
         residual: null,
       };
 
+    case 'pm':
+      return {
+        sql: `(lower(pm.handle) = ${p.add(query.value.toLowerCase())})`,
+        residual: null,
+      };
+
     case 'class':
       return { sql: `(m.class = ${p.add(query.value)}::message_class)`, residual: null };
 
@@ -243,6 +249,8 @@ function planHas(target: string, ctx: PlanContext): Plan {
   switch (target) {
     case 'assignee':
       return { sql: '(n.assignee_id IS NOT NULL)', residual: null };
+    case 'pm':
+      return { sql: '(n.pm_id IS NOT NULL)', residual: null };
     case 'objective':
       return { sql: "(n.objective IS NOT NULL AND n.objective <> '')", residual: null };
     case 'body':

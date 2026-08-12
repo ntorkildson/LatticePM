@@ -68,6 +68,7 @@ interface MessageRow {
   node_kind: string;
   facets: Record<string, string[]>;
   assignee: string | null;
+  pm: string | null;
   objective: string | null;
   archived: boolean;
   has_children: boolean;
@@ -93,6 +94,7 @@ const SELECT = `
          n.kind                                         AS node_kind,
          ${FACETS_COLUMN}                               AS facets,
          assignee.handle                                AS assignee,
+         pm.handle                                      AS pm,
          n.objective                                    AS objective,
          (n.archived_at IS NOT NULL)                    AS archived,
          EXISTS (SELECT 1 FROM node child WHERE child.parent_id = n.id)               AS has_children,
@@ -101,7 +103,8 @@ const SELECT = `
     FROM message m
     JOIN node n            ON n.id = m.channel_id
     JOIN principal author  ON author.id = m.author_id
-    LEFT JOIN principal assignee ON assignee.id = n.assignee_id${FACETS_JOIN}`;
+    LEFT JOIN principal assignee ON assignee.id = n.assignee_id
+    LEFT JOIN principal pm       ON pm.id = n.pm_id${FACETS_JOIN}`;
 
 export class PgMessageProvider implements SearchProvider {
   readonly id: string;
@@ -137,9 +140,11 @@ export class PgMessageProvider implements SearchProvider {
       'field:kind',
       'field:author',
       'field:assignee',
+      'field:pm',
       'field:class',
       'field:date',
       'has:assignee',
+      'has:pm',
       'has:objective',
       'has:body',
       'has:children',
@@ -302,6 +307,7 @@ function toDoc(row: MessageRow): MessageDoc {
     nodeKind: row.node_kind,
     facets: row.facets,
     assignee: row.assignee,
+    pm: row.pm,
     objective: row.objective,
     archived: row.archived,
     hasChildren: row.has_children,

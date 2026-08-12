@@ -44,6 +44,17 @@ export const EVENT_KINDS = [
   'invite.revoked',
   'grant.created',
   'grant.revoked',
+  // --- M3: proposals (§8.5) -----------------------------------------------
+  // `event.node_id` is the node the proposed operation TARGETS, so a subtree subscription
+  // already delivers these without any new fanout rule — the same trick `reference.created`
+  // uses. Every one of them names BOTH the proposer and, once there is one, the decider:
+  // attribution for a proposal is two principals or it is misleading.
+  'proposal.created',
+  'proposal.approved',
+  'proposal.rejected',
+  'proposal.withdrawn',
+  'proposal.applied',
+  'proposal.failed',
 ] as const;
 export const eventKindSchema = z.enum(EVENT_KINDS);
 export type EventKind = z.infer<typeof eventKindSchema>;
@@ -283,6 +294,78 @@ export const pathGrantChangedPayloadSchema = z.object({
 });
 export type PathGrantChangedPayload = z.infer<typeof pathGrantChangedPayloadSchema>;
 
+// --- proposals (M3) ---------------------------------------------------------
+// The gate in `packages/core` turns an agent's destructive call into a `proposal` row; these are
+// how everyone else finds out. `params` travels on `proposal.created` because a client rendering
+// an approve/reject affordance needs to show what it is approving without a second fetch, and
+// `summary` travels beside it because the params are a machine's input and a human needs a
+// sentence. No `Date` and no `bigint` anywhere below, per the conventions above.
+
+export const proposalCreatedPayloadSchema = z.object({
+  proposal_id: uuidSchema,
+  /** A registry key in packages/core/src/proposals.ts. Open text: a plugin will add one. */
+  operation: z.string().min(1),
+  node_id: uuidSchema,
+  path: pathSchema,
+  proposed_by: uuidSchema,
+  /** The canonical service input, with every node named by id. */
+  params: z.record(z.unknown()),
+  /** The one-line rendering a human reads. Derived, never stored. */
+  summary: z.string().min(1),
+  /** The `system` message announcing it in the target node's channel. */
+  message_id: uuidSchema.nullable(),
+});
+export type ProposalCreatedPayload = z.infer<typeof proposalCreatedPayloadSchema>;
+
+/** `proposal.approved` and `proposal.rejected`. Both names, always. */
+export const proposalDecidedPayloadSchema = z.object({
+  proposal_id: uuidSchema,
+  operation: z.string().min(1),
+  node_id: uuidSchema,
+  proposed_by: uuidSchema,
+  decided_by: uuidSchema,
+  note: z.string().nullable(),
+});
+export type ProposalDecidedPayload = z.infer<typeof proposalDecidedPayloadSchema>;
+
+/** `proposal.withdrawn`. No decider distinct from the proposer — that is what withdrawing is. */
+export const proposalWithdrawnPayloadSchema = z.object({
+  proposal_id: uuidSchema,
+  operation: z.string().min(1),
+  node_id: uuidSchema,
+  proposed_by: uuidSchema,
+});
+export type ProposalWithdrawnPayload = z.infer<typeof proposalWithdrawnPayloadSchema>;
+
+/**
+ * `proposal.applied`.
+ *
+ * Emitted AFTER the underlying operation's own event, in the same transaction, so a consumer sees
+ * (say) `node.archived` attributed to the approving human and then this, which says whose idea it
+ * was. The underlying event alone would credit the human with a decision an agent made.
+ */
+export const proposalAppliedPayloadSchema = z.object({
+  proposal_id: uuidSchema,
+  operation: z.string().min(1),
+  node_id: uuidSchema,
+  proposed_by: uuidSchema,
+  approved_by: uuidSchema,
+  /** Whatever the underlying call returned, JSON-shaped. */
+  result: z.record(z.unknown()),
+});
+export type ProposalAppliedPayload = z.infer<typeof proposalAppliedPayloadSchema>;
+
+/** `proposal.failed`: approved, executed, raised. The reason is on the event and on the row. */
+export const proposalFailedPayloadSchema = z.object({
+  proposal_id: uuidSchema,
+  operation: z.string().min(1),
+  node_id: uuidSchema,
+  proposed_by: uuidSchema,
+  approved_by: uuidSchema,
+  error: z.string(),
+});
+export type ProposalFailedPayload = z.infer<typeof proposalFailedPayloadSchema>;
+
 /**
  * Kind to payload, for the kinds that have one.
  *
@@ -308,6 +391,12 @@ export const M2_EVENT_PAYLOAD_SCHEMAS = {
   'invite.revoked': inviteRevokedPayloadSchema,
   'grant.created': pathGrantChangedPayloadSchema,
   'grant.revoked': pathGrantChangedPayloadSchema,
+  'proposal.created': proposalCreatedPayloadSchema,
+  'proposal.approved': proposalDecidedPayloadSchema,
+  'proposal.rejected': proposalDecidedPayloadSchema,
+  'proposal.withdrawn': proposalWithdrawnPayloadSchema,
+  'proposal.applied': proposalAppliedPayloadSchema,
+  'proposal.failed': proposalFailedPayloadSchema,
 } as const satisfies Partial<Record<EventKind, z.ZodTypeAny>>;
 
 export const listEventsOptionsSchema = z.object({

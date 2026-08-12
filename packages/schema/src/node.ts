@@ -26,7 +26,25 @@ export const nodeSchema = z.object({
   objective: z.string().nullable(),
   body: z.string().nullable(),
   ext: z.record(z.unknown()),
+  /**
+   * The owner.
+   *
+   * The column is called `assignee_id` and predates the vocabulary; M3 fixed the meaning rather
+   * than the name, because renaming a column that every adapter, every event payload, and the
+   * search corpus already speak would be a rename with nothing to show for it.
+   */
   assigneeId: uuidSchema.nullable(),
+  /**
+   * The PM: who is driving this node, as against who owns it. Added in migration 0006.
+   *
+   * A second column, not a generalised assignment table — see 0006 G2. Both fields accept a
+   * principal of any `kind`, so an agent can be an owner or a PM exactly as a human can; nothing
+   * in the authorization path asks what kind of thing an assignment points at.
+   *
+   * Setting either one requires the `assign` verb, not `write`. That is what the verb exists for,
+   * and M3 is the milestone in which it acquired call sites.
+   */
+  pmId: uuidSchema.nullable(),
   sortKey: z.string().min(1),
   facetsResolved: z.record(z.array(z.string())),
   createdBy: uuidSchema.nullable(),
@@ -50,7 +68,9 @@ export const createNodeInputSchema = z.object({
   objective: z.string().max(2000).optional(),
   body: z.string().optional(),
   ext: z.record(z.unknown()).optional(),
+  /** The owner. Supplying either this or `pmId` makes creation require `assign` as well as `write`. */
   assigneeId: uuidSchema.optional(),
+  pmId: uuidSchema.optional(),
 });
 export type CreateNodeInput = z.infer<typeof createNodeInputSchema>;
 

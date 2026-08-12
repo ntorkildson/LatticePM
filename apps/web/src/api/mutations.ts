@@ -95,6 +95,7 @@ function placeholderEntry(vars: CreateNodeVars): SubtreeEntry {
       body: null,
       ext: {},
       assigneeId: vars.input.assigneeId ?? null,
+      pmId: null,
       // Sorts last, which is where `createNode` appends it.
       sortKey: 'zzzzzzzz',
       facetsResolved: {},

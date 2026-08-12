@@ -43,7 +43,8 @@ a phrase.
 | `path:Inventory`                      | Without a `*`, a substring of the whole path                                                                    |
 | `in:Game.Audio`                       | Subtree containment (ltree `<@`), including the named node                                                      |
 | `from:nate`                           | Message author, or node creator                                                                                 |
-| `assignee:dana`                       | Assignee handle                                                                                                 |
+| `assignee:dana`                       | Assignee (owner) handle                                                                                         |
+| `pm:dana`                             | PM handle — who is driving a node, as against who owns it                                                       |
 | `facet:discipline=art`                | A specific facet value                                                                                          |
 | `facet:platform`                      | Any value of that key                                                                                           |
 | `state:approved`                      | A **literal workflow state**, exactly as the studio defined it                                                  |
@@ -51,7 +52,7 @@ a phrase.
 | `is:live` / `is:closed`               | The two useful unions of those categories                                                                       |
 | `is:system` / `is:user`               | Message class                                                                                                   |
 | `is:archived`                         | Shorthand for `has:archived`                                                                                    |
-| `has:assignee`                        | Existence: `assignee` `objective` `body` `children` `decision` `thread` `progress` `facet` `archived` `blocker` |
+| `has:assignee`                        | Existence: `assignee` `pm` `objective` `body` `children` `decision` `thread` `progress` `facet` `archived` `blocker` |
 | `kind:bug`                            | Node kind                                                                                                       |
 | `title:grid`, `body:x`, `objective:x` | Substring scoped to one field                                                                                   |
 | `after:2026-07-01`, `before:2026-07`  | Last activity bounds; `YYYY`, `YYYY-MM`, `YYYY-MM-DD`, or full ISO                                              |

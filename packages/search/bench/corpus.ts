@@ -133,6 +133,7 @@ export function syntheticCorpus(count: number, seed = 20260810): NodeSnapshotRow
       facets:
         random() < 0.6 ? { discipline: [pick(DISCIPLINES)], milestone: ['vertical-slice'] } : {},
       assignee: pick(HANDLES),
+      pm: pick(HANDLES),
       author: pick(HANDLES),
       objective:
         random() < 0.25

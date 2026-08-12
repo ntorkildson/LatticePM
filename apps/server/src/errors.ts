@@ -41,6 +41,19 @@ const STATUS_BY_CODE: Record<LatticeErrorCode, number> = {
   cycle: 409,
   invalid_state: 422,
   invalid_transition: 422,
+  /**
+   * `202` would be wrong and `403` would be a lie.
+   *
+   * An agent asked for a destructive operation and got a proposal instead (§8.5). The write did
+   * not happen, so this is not a success; the caller was permitted to ask, so it is not a
+   * refusal. `409` says "the state of the system means I did not do that", and the envelope's
+   * `details.proposalId` says what to look at instead.
+   *
+   * M3 note for whoever builds the HTTP surface: the whole proposal is on the thrown
+   * `ProposalRequiredError` as `.proposal`, and putting it in `details` is very likely right —
+   * an agent told only "conflict" will retry.
+   */
+  proposal_required: 409,
   internal: 500,
 };
 

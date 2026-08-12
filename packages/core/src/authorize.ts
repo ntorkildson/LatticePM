@@ -1,4 +1,10 @@
-import type { GrantableAction, Node, Principal, PrincipalRole } from '@lattice/schema';
+import type {
+  GrantableAction,
+  Node,
+  Principal,
+  PrincipalRole,
+  TokenScope,
+} from '@lattice/schema';
 import { ForbiddenError } from './errors.js';
 import { isAtOrBelow } from './paths.js';
 
@@ -232,6 +238,86 @@ export function rolePolicy(grants: readonly LiveGrant[] = []): Authorizer {
         grants.length === 0
           ? `${principal.handle} is a contractor with no path grants, so ${action} on '${node.path}' is not permitted`
           : `${principal.handle} is a contractor and none of their path grants covers ${action} on '${node.path}'`,
+    };
+  };
+}
+
+/**
+ * Attenuate an authorizer by a token's scope (M3 ask #1).
+ *
+ * This is a WRAPPER, not a policy. It runs the base authorizer first and can only turn an allow
+ * into a denial — there is no branch below that produces `allowed: true` for something the base
+ * refused. That is the security-critical property of the whole feature: a scope narrows a
+ * credential and can never widen one, so a scoped token held by an ADMIN is a restricted token,
+ * and `packages/core/test/token-scope.test.ts` asserts exactly that rather than trusting this
+ * paragraph.
+ *
+ * `scope === null` means no attenuation and returns the base authorizer unchanged, so the common
+ * path — a session, a dev principal, an unscoped bearer token — allocates nothing and behaves
+ * identically to M2.
+ *
+ * THREE RULES, and the second one is the subtle one:
+ *
+ *   1. `read` is never attenuated. Read is not restricted anywhere in this system (see the header
+ *      of this file), `GRANTABLE_ACTIONS` has no `read` entry, and a scope that could make one
+ *      credential read-blind would be the first place in the codebase where what you can see
+ *      depends on which token you presented. A scoped agent reads the whole tree and writes in
+ *      one branch of it, which is the shape the studio actually wants.
+ *
+ *   2. `node === null` MEANS "THE WHOLE TREE", so a restrictive scope DENIES it for every
+ *      non-read action. This is the same rule a contractor's path grant follows and it is the
+ *      most load-bearing subtlety in this file: creating a root, issuing an invite, editing the
+ *      registry, and every other instance-wide operation passes `null`, and a scope that read
+ *      `null` as "unscoped" would make the widest operations in the system the ones a scoped
+ *      token could reach freely. Getting this backwards is the bug the feature exists to prevent.
+ *
+ *   3. Everything else is containment plus the optional verb set: the node must be at or below
+ *      one of the scoped subtrees, using the SAME `isAtOrBelow` the grant check uses — one
+ *      containment predicate in this package, not two — and, when `scope.actions` is present, the
+ *      verb must be in it.
+ *
+ * The paths compared here are the LIVE ones. `verifyToken` re-derives each scoped path from its
+ * node id on every authentication, so a subtree that moves takes its scoped tokens with it and
+ * there is no repair pass to forget. See `tokenScopeSchema` in `@lattice/schema`.
+ */
+export function scopedAuthorizer(base: Authorizer, scope: TokenScope | null): Authorizer {
+  if (scope === null) return base;
+
+  const actions: readonly GrantableAction[] | null = scope.actions ?? null;
+  const paths = scope.paths.map((entry) => entry.path);
+
+  return (principal, action, node) => {
+    const decision = base(principal, action, node);
+    // The scope subtracts. Something the principal could not do is not made possible by the
+    // credential it presented, so a denial is returned verbatim, reason and all.
+    if (!decision.allowed) return decision;
+
+    // Rule 1.
+    if (action === 'read') return decision;
+
+    if (actions !== null && !(actions as readonly Action[]).includes(action)) {
+      return {
+        allowed: false,
+        reason: `this token's scope carries ${actions.join(', ')}, not ${action}`,
+      };
+    }
+
+    // Rule 2. `null` is the whole tree, which no subtree scope covers.
+    if (node === null) {
+      return {
+        allowed: false,
+        reason: `${action} was requested over the whole tree and this token is scoped to ${paths.join(', ')}`,
+      };
+    }
+
+    // Rule 3.
+    for (const path of paths) {
+      if (isAtOrBelow(node.path, path)) return decision;
+    }
+
+    return {
+      allowed: false,
+      reason: `this token is scoped to ${paths.join(', ')}, which does not cover ${action} on '${node.path}'`,
     };
   };
 }

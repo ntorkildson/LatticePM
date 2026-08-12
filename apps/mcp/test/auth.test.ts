@@ -40,7 +40,10 @@ describe('authentication and authorization', () => {
     const issued = await issueToken(harness.db, {
       principalId: harness.agent.id,
       name: 'mcp',
-      scope: { prefix: 'Game.Inventory', caps: ['read', 'write'] },
+      // M3: `api_token.scope` is real and validated at mint time. The old shape here
+      // (`{ prefix, caps }`) was never read by anything; this is the same intent in the shape
+      // `tokenScopeSchema` defines.
+      scope: { paths: [{ path: 'Game.Inventory' }], actions: ['write'] },
     });
 
     const principal = await resolvePrincipal(harness.db, {

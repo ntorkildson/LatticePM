@@ -35,7 +35,10 @@ export interface NodeDoc {
   /** The fixed category the state rolls up to. */
   readonly stateCategory: StateCategory;
   readonly facets: Readonly<Record<string, readonly string[]>>;
+  /** The owner's handle. */
   readonly assignee: string | null;
+  /** The PM's handle. The twin of `assignee`; `pm:` and `has:pm` read it. */
+  readonly pm: string | null;
   readonly author: string | null;
   readonly objective: string | null;
   /** Rarely present client-side; node bodies are unbounded and the snapshot omits them. */
@@ -74,6 +77,7 @@ export interface MessageDoc {
   readonly nodeKind: string;
   readonly facets: Readonly<Record<string, readonly string[]>>;
   readonly assignee: string | null;
+  readonly pm: string | null;
   readonly objective: string | null;
   readonly archived: boolean;
   readonly hasChildren: boolean;
@@ -171,9 +175,11 @@ export type Capability =
   | 'field:kind'
   | 'field:author'
   | 'field:assignee'
+  | 'field:pm'
   | 'field:class'
   | 'field:date'
   | 'has:assignee'
+  | 'has:pm'
   | 'has:objective'
   | 'has:body'
   | 'has:children'

@@ -5,6 +5,7 @@ export {
   allowAllAuthenticated,
   assertAuthorized,
   rolePolicy,
+  scopedAuthorizer,
   type Action,
   type AuthorizationDecision,
   type Authorizer,
@@ -80,7 +81,34 @@ export {
   type LatticeErrorCode,
 } from './errors.js';
 
-export { authorize, rowToNode, type OperationContext } from './context.js';
+export {
+  actorPrincipal,
+  authorize,
+  rowToNode,
+  toCaller,
+  type Actor,
+  type Caller,
+  type OperationContext,
+} from './context.js';
+
+export {
+  ProposalRequiredError,
+  requireProposal,
+  type GatedOperation,
+} from './proposal-gate.js';
+
+export {
+  PROPOSABLE_OPERATIONS,
+  ProposalApplyFailure,
+  approveProposal,
+  createProposal,
+  getProposal,
+  listProposals,
+  recordProposalFailure,
+  rejectProposal,
+  withdrawProposal,
+  type DecidedProposal,
+} from './proposals.js';
 
 export {
   archiveNode,
@@ -116,6 +144,7 @@ export {
   messageExcerpt,
   messageText,
   postMessage,
+  postSystemMessage,
   rowToMessage,
   undecideMessage,
   type DecidedMessage,
@@ -153,6 +182,7 @@ export { readNodeCorpus, readNodeCorpusRows, readNodeDocs, type NodeCorpus } fro
 export {
   hashToken,
   issueToken,
+  resolveTokenScope,
   revokeToken,
   verifyToken,
   type IssuedToken,

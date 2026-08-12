@@ -15,6 +15,15 @@ export type LatticeErrorCode =
   | 'cycle'
   | 'invalid_state'
   | 'invalid_transition'
+  /**
+   * An agent asked for a destructive operation and got a proposal instead (§8.5).
+   *
+   * The class is `ProposalRequiredError` in `proposal-gate.ts`, which is where the reasoning
+   * lives. It is a domain error rather than a success shape because the write the caller asked
+   * for did NOT happen, and a 2xx carrying "I did not do that" is how an agent talks itself into
+   * believing the work is done.
+   */
+  | 'proposal_required'
   | 'internal';
 
 export class LatticeError extends Error {

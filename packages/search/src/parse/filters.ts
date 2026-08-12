@@ -47,6 +47,7 @@ function fail(error: ParseError): FilterResult {
 /** Existence flags accepted by `has:`. */
 export const HAS_TARGETS = [
   'assignee',
+  'pm',
   'objective',
   'body',
   'children',
@@ -167,6 +168,15 @@ export const FILTERS: readonly FilterSpec[] = [
       value.length === 0
         ? fail(emptyValue('assignee', ctx))
         : ok({ op: 'field', field: 'assignee', cmp: 'eq', value }),
+  },
+  {
+    name: 'pm',
+    summary: "PM handle — who is driving a node, as against `assignee:`, who owns it.",
+    example: 'pm:dana',
+    build: (value, ctx) =>
+      value.length === 0
+        ? fail(emptyValue('pm', ctx))
+        : ok({ op: 'field', field: 'pm', cmp: 'eq', value }),
   },
   {
     name: 'facet',

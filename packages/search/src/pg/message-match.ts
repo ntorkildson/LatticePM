@@ -278,6 +278,11 @@ function matchField(
       pushFilter(components, `assigned to ${query.value}`);
       return true;
 
+    case 'pm':
+      if ((doc.pm ?? '').toLowerCase() !== lower) return false;
+      pushFilter(components, `pm ${query.value}`);
+      return true;
+
     case 'class':
       if (doc.messageClass !== query.value) return false;
       pushFilter(components, `${query.value} message`);
@@ -304,6 +309,8 @@ function hasTarget(target: string, doc: MessageDoc): boolean {
   switch (target) {
     case 'assignee':
       return doc.assignee !== null;
+    case 'pm':
+      return doc.pm !== null;
     case 'objective':
       return (doc.objective ?? '').length > 0;
     case 'body':

@@ -136,7 +136,15 @@ export const node = pgTable(
       .notNull()
       .default(sql`'{}'::jsonb`)
       .$type<Record<string, unknown>>(),
+    /** The owner (0006 G2 calls this out explicitly; the column predates the name). */
     assigneeId: uuid('assignee_id').references(() => principal.id),
+    /**
+     * The PM: who is driving this node, as against who owns it. Added in 0006.
+     *
+     * A second column rather than an assignment table — see 0006 G2 — and it accepts a principal
+     * of any `kind`, so an agent holds it exactly as a human does.
+     */
+    pmId: uuid('pm_id').references(() => principal.id),
     sortKey: text('sort_key').notNull(),
     facetsResolved: jsonb('facets_resolved')
       .notNull()
@@ -150,6 +158,7 @@ export const node = pgTable(
   (t) => [
     uniqueIndex('node_path_key').on(t.path),
     index('node_sibling_ord').on(t.parentId, t.sortKey),
+    index('node_pm').on(t.pmId),
   ],
 );
 
@@ -330,7 +339,15 @@ export const apiToken = pgTable(
     /** sha256 hex of the presented secret. The plaintext is never stored. */
     tokenHash: text('token_hash').notNull().unique(),
     prefix: text('prefix').notNull(),
-    /** Reserved for §7.5 scopes. Nothing reads it yet, and nothing pretends to enforce it. */
+    /**
+     * The §7.5 scope, real since 0006 (G1).
+     *
+     * `{}` means no attenuation, which is what every token minted before M3 carries. A populated
+     * scope only ever NARROWS what the token's principal may do — see `tokenScopeSchema` in
+     * `@lattice/schema` for the shape and `verifyToken` for where it is parsed. Typed as the raw
+     * jsonb rather than as `TokenScope` because `{}` is not a valid `TokenScope` and the parse
+     * is the thing that decides.
+     */
     scope: jsonb('scope')
       .notNull()
       .default(sql`'{}'::jsonb`)
@@ -555,6 +572,67 @@ export const channelRead = pgTable(
     index('channel_read_principal').on(t.principalId),
   ],
 );
+
+// ---------------------------------------------------------------------------
+// Proposals (migration 0006)
+// ---------------------------------------------------------------------------
+
+/**
+ * A destructive operation an agent asked for and a human has not yet answered.
+ *
+ * The gate that produces these rows lives in `packages/core` — inside the operation functions, so
+ * that every adapter and every composite call path inherits it — and is keyed on
+ * `principal.kind = 'agent'`. See migration 0006 G3 for which operations are gated and why, and
+ * `packages/core/src/proposals.ts` for the registry that decides.
+ *
+ * `targetPath` and `targetArchived` are a snapshot of what the human read, not a general
+ * concurrency token: they are the two facts whose change would make approving apply something
+ * other than what was described.
+ */
+export const proposal = pgTable(
+  'proposal',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    /** The node the operation targets. Every read scopes by this. */
+    nodeId: uuid('node_id')
+      .notNull()
+      .references(() => node.id, { onDelete: 'cascade' }),
+    /** A key in the proposals registry. Text, not an enum: a plugin will add one. */
+    operation: text('operation').notNull(),
+    /** The verbatim service input, re-parsed through the operation's schema before it is applied. */
+    params: jsonb('params')
+      .notNull()
+      .default(sql`'{}'::jsonb`)
+      .$type<Record<string, unknown>>(),
+    status: text('status')
+      .notNull()
+      .default('pending')
+      .$type<'pending' | 'approved' | 'rejected' | 'withdrawn' | 'applied' | 'failed'>(),
+    proposedBy: uuid('proposed_by')
+      .notNull()
+      .references(() => principal.id),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    targetPath: ltree('target_path').notNull(),
+    targetArchived: boolean('target_archived').notNull().default(false),
+    decidedBy: uuid('decided_by').references(() => principal.id, { onDelete: 'set null' }),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    decisionNote: text('decision_note'),
+    appliedAt: timestamp('applied_at', { withTimezone: true }),
+    /** Whatever the underlying call returned, JSON-shaped. */
+    result: jsonb('result').$type<Record<string, unknown> | null>(),
+    /** Set only on `failed`. An execution that raised leaves a record, not a log line. */
+    error: text('error'),
+    /** The announcement in the target node's channel. Nullable: the proposal is the authority. */
+    messageId: uuid('message_id').references(() => message.id, { onDelete: 'set null' }),
+  },
+  (t) => [
+    index('proposal_pending_node').on(t.nodeId, t.createdAt),
+    index('proposal_pending_proposer').on(t.proposedBy, t.createdAt),
+    index('proposal_created').on(t.createdAt),
+  ],
+);
+
+export type ProposalRow = typeof proposal.$inferSelect;
 
 export type ApiTokenRow = typeof apiToken.$inferSelect;
 export type IdempotencyKeyRow = typeof idempotencyKey.$inferSelect;

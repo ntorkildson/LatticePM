@@ -453,6 +453,7 @@ describe('the merge layer', () => {
         stateCategory: 'blocked',
         facets: { discipline: ['audio'] },
         assignee: 'dana',
+        pm: null,
         author: null,
         objective: null,
         updatedAt: Date.parse('2026-08-09T10:00:00Z'),

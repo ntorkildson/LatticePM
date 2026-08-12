@@ -11,6 +11,7 @@ import {
   pgErrorCode,
 } from './errors.js';
 import { appendEvent } from './events.js';
+import { requireProposal } from './proposal-gate.js';
 import { resolveNodeRef } from './nodes.js';
 
 /**
@@ -169,6 +170,16 @@ export async function deleteEdge(ctx: OperationContext, id: string): Promise<{ e
 
   const dst = (await resolveNodeRef(exec, { id: row.dstId })).node;
   authorize(ctx, 'write', dst);
+
+  // The gate (§8.5). Deleting an edge is destructive in the quiet way: a `blocks` edge that
+  // vanishes makes work look ready when the reason it was not is gone, and nothing in any view
+  // says an edge used to be there. Creating one is not gated — adding a dependency is visible in
+  // both nodes' briefs and is undone by deleting it, which is this operation.
+  requireProposal(ctx, {
+    operation: 'deleteEdge',
+    params: { id: row.id },
+    target: dst,
+  });
 
   await exec.delete(edge).where(eq(edge.id, id));
 

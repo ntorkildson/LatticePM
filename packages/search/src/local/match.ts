@@ -453,6 +453,9 @@ function compileField(
         `assigned to ${value}`,
       );
 
+    case 'pm':
+      return asFilter((row) => store.pms[row]?.toLowerCase() === lower, `pm ${value}`);
+
     case 'class':
       // Message class. A node is neither a user message nor a system message.
       return FAIL;
@@ -483,6 +486,8 @@ function compileHas(
   switch (query.value) {
     case 'assignee':
       return asFilter((row) => store.assignees[row] !== null, 'has assignee');
+    case 'pm':
+      return asFilter((row) => store.pms[row] !== null, 'has pm');
     case 'objective':
       return asFilter((row) => store.objectives[row]!.length > 0, 'has objective');
     case 'children':

@@ -63,6 +63,7 @@ function node(slug: string, overrides: Partial<Node> = {}): Node {
     body: null,
     ext: {},
     assigneeId: null,
+    pmId: null,
     sortKey: 'm',
     facetsResolved: {},
     createdBy: null,
