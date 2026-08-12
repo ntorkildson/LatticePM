@@ -31,6 +31,33 @@ import { ForbiddenError } from './errors.js';
  * is a change to this function and nothing else.
  */
 
+/**
+ * The coarse capability vocabulary of §7.5, and it is still exactly five verbs after M2.
+ *
+ * Checked against the whole milestone-2 surface before this comment was written, because a new
+ * verb here is a new column in `path_grant`, a new value in `GRANTABLE_ACTIONS`, and a new branch
+ * in every future authorizer — it should be added on purpose or not at all:
+ *
+ *   read     every list and get, chat included. Reading a channel is reading the node it belongs
+ *            to, and there is no separate `read_messages`: a permission model where you can see a
+ *            node but not what was said about it hides the reason the node is in the state it is.
+ *   write    every mutation of the work itself, and every mutation of a message's own record —
+ *            edit, delete, promote to a Decision, demote. A decision is an editorial act on the
+ *            node, not a second kind of posting.
+ *   post     saying something in a channel. Separate from `write` for the one distinction the
+ *            studio actually needs: a contractor may comment anywhere and may only change things
+ *            where they were granted a subtree. `#path` references ride on `post` — the reference
+ *            is a consequence of the message, not a separate act, and requiring `write` on the
+ *            mentioned node would mean a contractor could not say the word `#Game.Audio`.
+ *   assign   changing who owns a node. Already distinct in M1.
+ *   admin    the registry, invites, roles, disabling people, and issuing grants. Everything in
+ *            migration 0004's administrative half is this one verb; splitting it into
+ *            `manage_people` and `manage_registry` would be modelling an org chart this studio
+ *            does not have.
+ *
+ * The mapping from a principal's `role` (and, for a contractor, its `path_grant` rows) to a
+ * decision over these five is the authorizer's job, and the authorizer is still the stub below.
+ */
 export type Action = 'read' | 'write' | 'post' | 'assign' | 'admin';
 
 export interface AuthorizationDecision {

@@ -6,9 +6,35 @@ import {
   uuidSchema,
   type Principal,
 } from './primitives.js';
+import {
+  authSessionSchema,
+  inviteSchema,
+  pathGrantSchema,
+  sessionSchema,
+  type Invite,
+  type PathGrant,
+  type Session,
+} from './auth.js';
 import { edgeSchema, type Edge } from './edge.js';
 import { eventSchema, type Event } from './event.js';
 import { nodeFacetSchema, type NodeFacet } from './facet.js';
+import {
+  channelSettingsSchema,
+  channelUnreadSchema,
+  digestEntrySchema,
+  inboundReferenceSchema,
+  messageReferenceSchema,
+  messageSchema,
+  outboundReferenceSchema,
+  type ChannelSettings,
+  type ChannelUnread,
+  type DigestEntry,
+  type InboundReference,
+  type Message,
+  type MessageReference,
+  type OutboundReference,
+} from './message.js';
+import { cursorPageFields } from './page.js';
 import { nodeDeltaSchema } from './search.js';
 import { nodeSchema, stateRollupSchema, type Node } from './node.js';
 import { facetVocabularyEntrySchema, nodeKindSchema } from './registry.js';
@@ -422,11 +448,334 @@ export const eventAckWireSchema = z.object({ eventSeq: seqStringSchema });
 export type EventAckWire = z.infer<typeof eventAckWireSchema>;
 
 // ---------------------------------------------------------------------------
+// Auth: sessions, invites, grants
+// ---------------------------------------------------------------------------
+// No secret appears in any shape below. A session token lives in an httpOnly cookie the client
+// never reads; an invite token is returned once, by `createdInviteWireSchema`, and is not
+// reachable from any read path.
+
+export const sessionWireSchema = sessionSchema.extend({
+  createdAt: isoTimestampSchema,
+  lastSeenAt: isoTimestampSchema,
+  expiresAt: isoTimestampSchema,
+  revokedAt: isoTimestampSchema.nullable(),
+});
+export type SessionWire = z.infer<typeof sessionWireSchema>;
+
+export function encodeSession(session: Session): SessionWire {
+  return {
+    ...session,
+    createdAt: encodeDate(session.createdAt),
+    lastSeenAt: encodeDate(session.lastSeenAt),
+    expiresAt: encodeDate(session.expiresAt),
+    revokedAt: session.revokedAt === null ? null : encodeDate(session.revokedAt),
+  };
+}
+
+export function decodeSession(wire: SessionWire): Session {
+  return {
+    ...wire,
+    createdAt: decodeDate(wire.createdAt),
+    lastSeenAt: decodeDate(wire.lastSeenAt),
+    expiresAt: decodeDate(wire.expiresAt),
+    revokedAt: wire.revokedAt === null ? null : decodeDate(wire.revokedAt),
+  };
+}
+
+export const authSessionWireSchema = authSessionSchema.extend({
+  principal: principalWireSchema,
+  session: sessionWireSchema.nullable(),
+});
+export type AuthSessionWire = z.infer<typeof authSessionWireSchema>;
+
+/**
+ * The session list, plus which of them is asking.
+ *
+ * `currentSessionId` rides on the envelope rather than as a `current` flag on each row, so
+ * `Session` stays a fact about a session instead of a fact about who is looking at it. It is
+ * nullable for the same reason `authSession.session` is: a bearer token has no session row.
+ */
+export const sessionListWireSchema = z.object({
+  sessions: z.array(sessionWireSchema),
+  currentSessionId: uuidSchema.nullable(),
+});
+export type SessionListWire = z.infer<typeof sessionListWireSchema>;
+
+export const inviteWireSchema = inviteSchema.extend({
+  createdAt: isoTimestampSchema,
+  expiresAt: isoTimestampSchema,
+  revokedAt: isoTimestampSchema.nullable(),
+  acceptedAt: isoTimestampSchema.nullable(),
+});
+export type InviteWire = z.infer<typeof inviteWireSchema>;
+
+export function encodeInvite(invite: Invite): InviteWire {
+  return {
+    ...invite,
+    createdAt: encodeDate(invite.createdAt),
+    expiresAt: encodeDate(invite.expiresAt),
+    revokedAt: invite.revokedAt === null ? null : encodeDate(invite.revokedAt),
+    acceptedAt: invite.acceptedAt === null ? null : encodeDate(invite.acceptedAt),
+  };
+}
+
+export function decodeInvite(wire: InviteWire): Invite {
+  return {
+    ...wire,
+    createdAt: decodeDate(wire.createdAt),
+    expiresAt: decodeDate(wire.expiresAt),
+    revokedAt: wire.revokedAt === null ? null : decodeDate(wire.revokedAt),
+    acceptedAt: wire.acceptedAt === null ? null : decodeDate(wire.acceptedAt),
+  };
+}
+
+/** The only response in the API that carries an invite secret. There is no second way to read it. */
+export const createdInviteWireSchema = z.object({
+  invite: inviteWireSchema,
+  token: z.string().min(1),
+  eventSeq: seqStringSchema,
+});
+export type CreatedInviteWire = z.infer<typeof createdInviteWireSchema>;
+
+export const inviteListWireSchema = z.object({ invites: z.array(inviteWireSchema) });
+
+export const pathGrantWireSchema = pathGrantSchema.extend({
+  grantedAt: isoTimestampSchema,
+  revokedAt: isoTimestampSchema.nullable(),
+});
+export type PathGrantWire = z.infer<typeof pathGrantWireSchema>;
+
+export function encodePathGrant(grant: PathGrant): PathGrantWire {
+  return {
+    ...grant,
+    grantedAt: encodeDate(grant.grantedAt),
+    revokedAt: grant.revokedAt === null ? null : encodeDate(grant.revokedAt),
+  };
+}
+
+export function decodePathGrant(wire: PathGrantWire): PathGrant {
+  return {
+    ...wire,
+    grantedAt: decodeDate(wire.grantedAt),
+    revokedAt: wire.revokedAt === null ? null : decodeDate(wire.revokedAt),
+  };
+}
+
+export const pathGrantListWireSchema = z.object({ grants: z.array(pathGrantWireSchema) });
+
+export const registeredPrincipalWireSchema = z.object({
+  principal: principalWireSchema,
+  /** True when this registration claimed an unclaimed instance and took the admin role with it. */
+  claimedInstance: z.boolean(),
+  eventSeq: seqStringSchema,
+});
+export type RegisteredPrincipalWire = z.infer<typeof registeredPrincipalWireSchema>;
+
+// ---------------------------------------------------------------------------
+// Chat
+// ---------------------------------------------------------------------------
+
+export const messageWireSchema = messageSchema.extend({
+  decidedAt: isoTimestampSchema.nullable(),
+  createdAt: isoTimestampSchema,
+  editedAt: isoTimestampSchema.nullable(),
+  deletedAt: isoTimestampSchema.nullable(),
+});
+export type MessageWire = z.infer<typeof messageWireSchema>;
+
+export function encodeMessage(message: Message): MessageWire {
+  return {
+    ...message,
+    decidedAt: message.decidedAt === null ? null : encodeDate(message.decidedAt),
+    createdAt: encodeDate(message.createdAt),
+    editedAt: message.editedAt === null ? null : encodeDate(message.editedAt),
+    deletedAt: message.deletedAt === null ? null : encodeDate(message.deletedAt),
+  };
+}
+
+export function decodeMessage(wire: MessageWire): Message {
+  return {
+    ...wire,
+    decidedAt: wire.decidedAt === null ? null : decodeDate(wire.decidedAt),
+    createdAt: decodeDate(wire.createdAt),
+    editedAt: wire.editedAt === null ? null : decodeDate(wire.editedAt),
+    deletedAt: wire.deletedAt === null ? null : decodeDate(wire.deletedAt),
+  };
+}
+
+export const messageReferenceWireSchema = messageReferenceSchema.extend({
+  createdAt: isoTimestampSchema,
+});
+export type MessageReferenceWire = z.infer<typeof messageReferenceWireSchema>;
+
+export function encodeMessageReference(reference: MessageReference): MessageReferenceWire {
+  return { ...reference, createdAt: encodeDate(reference.createdAt) };
+}
+
+export function decodeMessageReference(wire: MessageReferenceWire): MessageReference {
+  return { ...wire, createdAt: decodeDate(wire.createdAt) };
+}
+
+export const inboundReferenceWireSchema = inboundReferenceSchema.extend({
+  reference: messageReferenceWireSchema,
+  message: messageWireSchema,
+});
+export type InboundReferenceWire = z.infer<typeof inboundReferenceWireSchema>;
+
+export function encodeInboundReference(inbound: InboundReference): InboundReferenceWire {
+  return {
+    ...inbound,
+    reference: encodeMessageReference(inbound.reference),
+    message: encodeMessage(inbound.message),
+  };
+}
+
+export function decodeInboundReference(wire: InboundReferenceWire): InboundReference {
+  return {
+    ...wire,
+    reference: decodeMessageReference(wire.reference),
+    message: decodeMessage(wire.message),
+  };
+}
+
+export const outboundReferenceWireSchema = outboundReferenceSchema.extend({
+  reference: messageReferenceWireSchema,
+});
+export type OutboundReferenceWire = z.infer<typeof outboundReferenceWireSchema>;
+
+export function encodeOutboundReference(outbound: OutboundReference): OutboundReferenceWire {
+  return { ...outbound, reference: encodeMessageReference(outbound.reference) };
+}
+
+export function decodeOutboundReference(wire: OutboundReferenceWire): OutboundReference {
+  return { ...wire, reference: decodeMessageReference(wire.reference) };
+}
+
+export const digestEntryWireSchema = digestEntrySchema.extend({ message: messageWireSchema });
+export type DigestEntryWire = z.infer<typeof digestEntryWireSchema>;
+
+export function encodeDigestEntry(entry: DigestEntry): DigestEntryWire {
+  return { ...entry, message: encodeMessage(entry.message) };
+}
+
+export function decodeDigestEntry(wire: DigestEntryWire): DigestEntry {
+  return { ...wire, message: decodeMessage(wire.message) };
+}
+
+export const channelSettingsWireSchema = channelSettingsSchema.extend({
+  createdAt: isoTimestampSchema,
+});
+export type ChannelSettingsWire = z.infer<typeof channelSettingsWireSchema>;
+
+export function encodeChannelSettings(settings: ChannelSettings): ChannelSettingsWire {
+  return { ...settings, createdAt: encodeDate(settings.createdAt) };
+}
+
+export const channelUnreadWireSchema = channelUnreadSchema.extend({
+  lastReadAt: isoTimestampSchema.nullable(),
+  lastMessageAt: isoTimestampSchema.nullable(),
+});
+export type ChannelUnreadWire = z.infer<typeof channelUnreadWireSchema>;
+
+export function encodeChannelUnread(unread: ChannelUnread): ChannelUnreadWire {
+  return {
+    ...unread,
+    lastReadAt: unread.lastReadAt === null ? null : encodeDate(unread.lastReadAt),
+    lastMessageAt: unread.lastMessageAt === null ? null : encodeDate(unread.lastMessageAt),
+  };
+}
+
+export function decodeChannelUnread(wire: ChannelUnreadWire): ChannelUnread {
+  return {
+    ...wire,
+    lastReadAt: wire.lastReadAt === null ? null : decodeDate(wire.lastReadAt),
+    lastMessageAt: wire.lastMessageAt === null ? null : decodeDate(wire.lastMessageAt),
+  };
+}
+
+// --- chat write results -----------------------------------------------------
+
+/**
+ * What posting returns.
+ *
+ * The resolved references come back with the message because the composer needs to know which of
+ * the `#path` tokens it sent actually resolved — a typo that resolved to nothing is the single
+ * most likely thing to go wrong with a mention, and finding out on the next page load is finding
+ * out too late.
+ */
+export const postedMessageWireSchema = z.object({
+  message: messageWireSchema,
+  references: z.array(outboundReferenceWireSchema),
+  /** Tokens that parsed as references but matched no node, so the client can say so in place. */
+  unresolvedReferences: z.array(z.string()),
+  eventSeq: seqStringSchema,
+});
+export type PostedMessageWire = z.infer<typeof postedMessageWireSchema>;
+
+export const editedMessageWireSchema = z.object({
+  message: messageWireSchema,
+  references: z.array(outboundReferenceWireSchema),
+  unresolvedReferences: z.array(z.string()),
+  /** One per event the edit emitted — the edit itself plus any reference added or removed. */
+  eventSeqs: z.array(seqStringSchema),
+});
+export type EditedMessageWire = z.infer<typeof editedMessageWireSchema>;
+
+export const decidedMessageWireSchema = z.object({
+  message: messageWireSchema,
+  /** The decision this one replaced, already updated with its `supersededBy`. */
+  superseded: messageWireSchema.nullable(),
+  eventSeq: seqStringSchema,
+});
+export type DecidedMessageWire = z.infer<typeof decidedMessageWireSchema>;
+
+export const readReceiptWireSchema = z.object({
+  channelId: uuidSchema,
+  lastReadAt: isoTimestampSchema,
+  lastReadMessageId: uuidSchema.nullable(),
+  unread: z.number().int().min(0),
+});
+export type ReadReceiptWire = z.infer<typeof readReceiptWireSchema>;
+
+// ---------------------------------------------------------------------------
 // List envelopes
 // ---------------------------------------------------------------------------
 // Every list is an object with one named array, never a bare array. A top-level array has
 // nowhere to put the cursor, the total, or the next flag that every one of these eventually
 // grows, and changing the shape later breaks every client at once.
+//
+// The paginated ones spread `cursorPageFields` (see `page.ts`); the unpaginated ones are
+// unpaginated because their length is bounded by how many things a human made on purpose.
+
+export const messagePageWireSchema = z.object({
+  messages: z.array(messageWireSchema),
+  ...cursorPageFields,
+});
+export type MessagePageWire = z.infer<typeof messagePageWireSchema>;
+
+export const decisionPageWireSchema = z.object({
+  decisions: z.array(messageWireSchema),
+  ...cursorPageFields,
+});
+export type DecisionPageWire = z.infer<typeof decisionPageWireSchema>;
+
+export const inboundReferencePageWireSchema = z.object({
+  references: z.array(inboundReferenceWireSchema),
+  ...cursorPageFields,
+});
+export type InboundReferencePageWire = z.infer<typeof inboundReferencePageWireSchema>;
+
+export const outboundReferenceListWireSchema = z.object({
+  references: z.array(outboundReferenceWireSchema),
+});
+
+export const digestPageWireSchema = z.object({
+  entries: z.array(digestEntryWireSchema),
+  ...cursorPageFields,
+});
+export type DigestPageWire = z.infer<typeof digestPageWireSchema>;
+
+export const unreadListWireSchema = z.object({ channels: z.array(channelUnreadWireSchema) });
 
 export const facetListWireSchema = z.object({ facets: z.array(nodeFacetWireSchema) });
 export const edgeListWireSchema = z.object({ edges: z.array(edgeWireSchema) });

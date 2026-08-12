@@ -216,6 +216,7 @@ export async function getNodeBrief(
         kind: row.kind,
         handle: row.handle,
         displayName: row.displayName,
+        role: row.role,
         createdAt: row.createdAt,
         disabledAt: row.disabledAt,
       };

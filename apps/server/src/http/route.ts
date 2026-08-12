@@ -244,6 +244,9 @@ const ANONYMOUS: Principal = {
   kind: 'service',
   handle: 'anonymous',
   displayName: 'Anonymous',
+  /** The least capable role there is. Nothing ever asks, and if something starts asking it should
+   *  get the answer that grants nothing rather than the answer that reads well. */
+  role: 'contractor',
   createdAt: new Date(0),
   disabledAt: null,
 };

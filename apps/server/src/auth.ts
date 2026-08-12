@@ -71,6 +71,7 @@ async function devPrincipal(db: Database, handle: string): Promise<Principal> {
       kind: existing.kind,
       handle: existing.handle,
       displayName: existing.displayName,
+      role: existing.role,
       createdAt: existing.createdAt,
       disabledAt: existing.disabledAt,
     };

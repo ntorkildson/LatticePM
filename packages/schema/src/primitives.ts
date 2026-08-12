@@ -89,11 +89,41 @@ export type NodeRef = z.infer<typeof nodeRefSchema>;
 export const principalKindSchema = z.enum(['human', 'agent', 'service']);
 export type PrincipalKind = z.infer<typeof principalKindSchema>;
 
+/**
+ * The FIXED set of roles.
+ *
+ * `kind` and `role` are two different questions and they are deliberately two columns. `kind`
+ * says what sort of thing a principal is — human, agent, service — and is what attribution and
+ * the §8.5 proposal gate read. `role` says what it may do. Collapsing them would make
+ * "contractor" a kind, which would mean an agent could never be one, and the milestone after
+ * this one is precisely about agents holding narrowed capability.
+ *
+ * Unlike workflow states (D2), this list is not studio vocabulary: `authorize()` branches on it,
+ * and a role the studio could invent would be a role the authorizer could have no opinion about.
+ *
+ *   admin       everything a member can do, plus `admin` actions — registry edits, invites,
+ *               principal management.
+ *   member      read, write, post, and assign everywhere. The default and the common case.
+ *   contractor  read everywhere and post everywhere; write and assign only under a subtree
+ *               explicitly granted to them (`path_grant`). Full read is deliberate and is the
+ *               standing position at the top of packages/core/src/authorize.ts: a model that
+ *               hides parts of the tree from teammates costs more in confusion than it protects.
+ */
+export const PRINCIPAL_ROLES = ['admin', 'member', 'contractor'] as const;
+export const principalRoleSchema = z.enum(PRINCIPAL_ROLES);
+export type PrincipalRole = z.infer<typeof principalRoleSchema>;
+
 export const principalSchema = z.object({
   id: uuidSchema,
   kind: principalKindSchema,
   handle: z.string().min(1),
   displayName: z.string().min(1),
+  /**
+   * Carried on the principal itself, not looked up per check. Every service call already holds a
+   * `Principal`, so an authorizer that had to query for the role would add a round trip to every
+   * method in `packages/core`.
+   */
+  role: principalRoleSchema,
   createdAt: z.date(),
   disabledAt: z.date().nullable(),
 });
