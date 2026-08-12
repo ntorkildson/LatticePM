@@ -120,6 +120,8 @@ are rows a studio writes. \`state:done\` matches a workflow whose state is liter
     in:Game.Inventory is:blocked
     path:Tech.Build.** kind:bug is:open
     assignee:dana is:active
+    pm:nate is:blocked
+    has:pm -has:assignee
     inven ui
     "drop shadow"
 

@@ -1,10 +1,17 @@
 import { sql } from 'drizzle-orm';
 import { connect, loadMigrations, type Database, type Pool } from '@lattice/db';
-import { ensurePrincipal, LatticeService } from '@lattice/core';
-import type { Principal } from '@lattice/schema';
+import {
+  ensurePrincipal,
+  issueToken,
+  LatticeService,
+  type Actor,
+  type Caller,
+} from '@lattice/core';
+import type { IssueTokenScopeInput, Principal } from '@lattice/schema';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createMcpServer } from '../../src/server.js';
+import { resolveCaller } from '../../src/auth.js';
 import { loadConfig, type McpConfig } from '../../src/config.js';
 import { testDatabaseUrl } from './config.js';
 
@@ -51,8 +58,22 @@ export interface McpHarness {
   nate: Principal;
   /** Truncate, re-seed the registry, and recreate the principals. */
   reset: () => Promise<void>;
-  /** A connected MCP client acting as `principal`. Closed by `close()`. */
-  connectAs: (principal: Principal) => Promise<Client>;
+  /**
+   * A connected MCP client acting as `actor`. Closed by `close()`.
+   *
+   * Takes an `Actor`, so a suite can pass a bare `Principal` for the unattenuated case or a
+   * `Caller` carrying a token scope. That mirrors `createMcpServer`, which is the seam a scoped
+   * deployment actually goes through.
+   */
+  connectAs: (actor: Actor) => Promise<Client>;
+  /**
+   * Mint a scoped API token for `principal` and resolve it exactly as `main()` does.
+   *
+   * Through `resolveCaller`, never by hand-building `{ principal, scope }`: the point of a scope
+   * test is that the scope survives the whole path from `api_token.scope` to `authorize`, and a
+   * hand-built caller would skip the two steps most likely to drop it.
+   */
+  callerForScopedToken: (principal: Principal, scope: IssueTokenScopeInput) => Promise<Caller>;
   close: () => Promise<void>;
 }
 
@@ -105,13 +126,18 @@ export async function createMcpHarness(): Promise<McpHarness> {
       });
     },
 
-    async connectAs(principal: Principal) {
-      const { server } = createMcpServer({ db, principal, config });
+    async connectAs(actor: Actor) {
+      const { server } = createMcpServer({ db, caller: actor, config });
       const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
       const client = new Client({ name: 'test-agent', version: 'test' });
       await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
       clients.push(client);
       return client;
+    },
+
+    async callerForScopedToken(principal: Principal, scope: IssueTokenScopeInput) {
+      const issued = await issueToken(db, { principalId: principal.id, name: 'scoped', scope });
+      return resolveCaller(db, { ...config, authMode: 'token', token: issued.token });
     },
 
     async close() {

@@ -20,7 +20,7 @@ export function registerNodeResource(server: McpServer, deps: McpDeps): void {
     'node',
     new ResourceTemplate('lattice://node/{path}', {
       list: async () => {
-        const roots = await deps.service.listRoots(deps.principal, {});
+        const roots = await deps.service.listRoots(deps.caller, {});
         return {
           resources: roots.map((root) => ({
             uri: `lattice://node/${root.path}`,
@@ -34,14 +34,15 @@ export function registerNodeResource(server: McpServer, deps: McpDeps): void {
     {
       title: 'Node brief',
       description:
-        'A node brief by dot path or UUID: objective, state, assignee, facets, children by ' +
-        'state category, open blockers, and recent activity. Same content as the node_brief tool.',
+        'A node brief by dot path or UUID: objective, state, assignee and PM, facets, children ' +
+        'by state category, open blockers with their edge ids, pinned Decisions, and recent ' +
+        'activity. Same content as the node_brief tool.',
       mimeType: 'application/json',
     },
     async (uri, variables) => {
       const raw = variables.path;
       const value = Array.isArray(raw) ? (raw[0] ?? '') : raw;
-      const brief = await deps.service.getNodeBrief(deps.principal, toNodeRef(String(value)), {});
+      const brief = await deps.service.getNodeBrief(deps.caller, toNodeRef(String(value)), {});
       return {
         contents: [
           {
