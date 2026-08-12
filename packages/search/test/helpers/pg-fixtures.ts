@@ -43,6 +43,8 @@ export interface NodeFixture {
   /** Written to `node_facet`, the table the provider reads — not to `facets_resolved`. */
   facets?: Record<string, string[]>;
   assignee?: string | null;
+  /** `node.pm_id` (0006). Owner and PM are independent columns and both take any principal. */
+  pm?: string | null;
   objective?: string | null;
   progress?: number | null;
   archived?: boolean;
@@ -63,12 +65,12 @@ export async function createNode(pool: pg.Pool, fixture: NodeFixture): Promise<s
 
   const { rows } = await pool.query<{ id: string }>(
     `INSERT INTO node (parent_id, path, slug, title, kind, workflow_id, state, state_category,
-                       objective, progress, assignee_id, sort_key, archived_at)
+                       objective, progress, assignee_id, pm_id, sort_key, archived_at)
      SELECT (SELECT id FROM node WHERE path = $1::ltree),
             $2::ltree, $3, $4, $5,
             w.id, ws.key, ws.category,
-            $8, $9, $10, 'm',
-            CASE WHEN $11 THEN now() ELSE NULL END
+            $8, $9, $10, $11, 'm',
+            CASE WHEN $12 THEN now() ELSE NULL END
        FROM workflow w
        JOIN workflow_state ws ON ws.workflow_id = w.id AND ws.key = $7
       WHERE w.key = $6
@@ -84,6 +86,7 @@ export async function createNode(pool: pg.Pool, fixture: NodeFixture): Promise<s
       fixture.objective ?? null,
       fixture.progress ?? null,
       fixture.assignee ?? null,
+      fixture.pm ?? null,
       fixture.archived ?? false,
     ],
   );

@@ -61,6 +61,7 @@ beforeAll(async () => {
     state: 'blocked',
     facets: { discipline: ['audio'] },
     assignee: ids.dana,
+    pm: ids.nate,
     objective: 'Mix the combat layer for the vertical slice.',
     progress: 40,
   });
@@ -369,6 +370,15 @@ describe('field filters, pushed into SQL', () => {
     expect(parsed.results.map((result) => result.score)).toEqual(
       native.results.map((result) => result.score),
     );
+  });
+
+  it('pm: and has:pm, pushed into SQL like assignee:', async () => {
+    expect(new Set(await texts('pm:nate'))).toEqual(new Set([ids.m1, ids.m2]));
+    expect(await texts('pm:dana')).toEqual([]);
+    expect(new Set(await texts('has:pm'))).toEqual(new Set([ids.m1, ids.m2]));
+    const capabilities = new PgMessageProvider(pool).capabilities();
+    expect(capabilities.has('field:pm')).toBe(true);
+    expect(capabilities.has('has:pm')).toBe(true);
   });
 
   it('has:assignee, has:progress, has:objective, has:children', async () => {

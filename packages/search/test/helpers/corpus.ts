@@ -81,6 +81,7 @@ export function studioCorpus(): NodeDoc[] {
       stateCategory: 'active',
       facets: { system: ['ui'], milestone: ['vertical-slice'] },
       assignee: 'dana',
+      pm: 'nate',
       author: 'nate',
       objective: 'Grid inventory with drag-drop and controller nav.',
       updatedAt: daysAgo(1),
@@ -93,6 +94,7 @@ export function studioCorpus(): NodeDoc[] {
       stateCategory: 'active',
       facets: { discipline: ['art'], system: ['ui'] },
       assignee: 'dana',
+      pm: 'casey',
       updatedAt: daysAgo(3),
     }),
     makeDoc({
