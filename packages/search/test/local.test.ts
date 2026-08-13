@@ -296,6 +296,59 @@ describe('clauses this provider cannot answer', () => {
     expect(pathSet('is:system')).toEqual(new Set());
     expect(pathSet('has:decision')).toEqual(new Set());
   });
+
+  /**
+   * Negating one of them still widens, and still declares.
+   *
+   * The failure this pins is a confident empty answer: an unsupported clause passes through as
+   * "matches everything", and a `not` that inverted it turned that into "matches nothing", so
+   * `-lens:Lens.UI` returned zero rows while the palette said the clause had not been applied.
+   * A superset is the honest answer in both polarities.
+   */
+  describe('under a negation', () => {
+    const cases: [label: string, source: string][] = [
+      ['lens:', 'in:Game.Inventory -lens:Lens.UI'],
+      ['has:blocker', 'in:Game.Inventory -has:blocker'],
+      ['body:', 'in:Game.Inventory -body:ringbuffer'],
+    ];
+
+    for (const [label, source] of cases) {
+      it(`passes -${label} through instead of matching nothing`, () => {
+        const { results, unsupported } = provider.querySync(parseQueryStrict(source), { now: NOW });
+
+        // Still declared, so the palette can annotate the query. The declaration is what makes
+        // the superset legible rather than mysterious.
+        expect(unsupported).toHaveLength(1);
+        // And the superset is exactly the rest of the query, not the empty set.
+        expect(new Set(results.map((result) => result.path))).toEqual(pathSet('in:Game.Inventory'));
+        expect(results.length).toBeGreaterThan(0);
+      });
+    }
+
+    it('passes a whole negated group through when any part of it is unsupported', () => {
+      // `NOT (unsupported AND supported)` is not `NOT supported`: compiling the group drops the
+      // unsupported half, and negating what is left is NARROWER than the truth, which would hide
+      // rows that really do match. Widening the whole `not` is the only sound answer.
+      const { results, unsupported } = provider.querySync(
+        parseQueryStrict('in:Game.Inventory -(lens:Lens.UI title:grid)'),
+        { now: NOW },
+      );
+      expect(unsupported).toHaveLength(1);
+      expect(new Set(results.map((result) => result.path))).toEqual(pathSet('in:Game.Inventory'));
+    });
+
+    it('still negates a clause it can actually evaluate', () => {
+      // The fix must not make every `not` a no-op. Nothing was declared here, so the inversion
+      // happens exactly as before.
+      const { results, unsupported } = provider.querySync(
+        parseQueryStrict('in:Game.Inventory -title:grid'),
+        { now: NOW },
+      );
+      expect(unsupported).toEqual([]);
+      expect(results.map((result) => result.path)).not.toContain('Game.Inventory.UI.GridLayout');
+      expect(results.length).toBeGreaterThan(0);
+    });
+  });
 });
 
 describe('writing', () => {

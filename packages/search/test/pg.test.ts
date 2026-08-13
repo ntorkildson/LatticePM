@@ -476,6 +476,29 @@ describe('planning against the node corpus (M4)', () => {
     expect(planned.sql).toContain('lower(n.kind)');
     expect(planned.residual).toMatchObject({ field: 'lens' });
   });
+
+  it('does not push a NEGATED unevaluable clause either, so it never narrows to nothing', () => {
+    // The counterpart of the local matcher's `not` fix. This planner never had that bug and this
+    // pins that it stays that way: a `not` whose child could not be planned comes back whole as a
+    // residual rather than becoming `NOT <nothing>`. `evaluateLens` then uses `TRUE` for the
+    // predicate and declares the clause, so `-lens:Lens.UI` is a superset with a note attached
+    // rather than the confident empty list the browser index used to return.
+    //
+    // `-has:blocker` is not in this list on purpose: the server HAS the edge table, so that one
+    // is answerable here and pushes as a real `NOT EXISTS`. It is only the browser index that
+    // cannot evaluate it, which is why the two halves need different tests for the same rule.
+    for (const source of ['-lens:Lens.UI', '-/CL\\s*\\d{6,}/']) {
+      const planned = plan(source, 'node');
+      expect(planned.sql).toBeNull();
+      expect(planned.residual).toMatchObject({ op: 'not' });
+    }
+
+    // And the pushable half of a conjunction still narrows around it.
+    const conjunction = plan('kind:task -lens:Lens.UI', 'node');
+    expect(conjunction.sql).toContain('lower(n.kind)');
+    expect(conjunction.sql).not.toContain('NOT');
+    expect(conjunction.residual).toMatchObject({ op: 'not' });
+  });
 });
 
 describe('ranking and streaming', () => {
