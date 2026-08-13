@@ -88,26 +88,6 @@ export function describeUnsupported(unsupported: readonly Query[]): string[] {
 }
 
 /**
- * `facet:` matches authored facets, and only authored facets. Say which half is missing.
- *
- * The snapshot the client index is built from carries each node's *direct* facets — the rows in
- * `node_facet` — so `facet:discipline=art` finds the nodes somebody tagged, here and over MCP.
- * What is not live is *inheritance*: `node.facets_resolved` is M2 and is `{}` on every row, so a
- * child does not match a facet its parent carries.
- *
- * This notice used to say facet search was not live at all, which was true of the corpus that
- * projected `facets_resolved`. It is now the wrong warning, and the wrong warning is worse than
- * none: it tells somebody to stop using a filter that works.
- */
-export const FACET_INHERITANCE_NOT_LIVE =
-  'Facet search matches facets authored directly on a node. Inheritance is M2, so a node does ' +
-  'not yet match a facet set on one of its ancestors — these results are the tagged nodes only.';
-
-export function usesFacetFilter(query: Query): boolean {
-  return queryContains(query, (node) => node.op === 'field' && node.field === 'facet');
-}
-
-/**
  * Whether the query asks for archived work.
  *
  * `includeArchived` is a query *option* on the provider, not a clause, and it defaults to false —

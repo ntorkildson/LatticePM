@@ -64,7 +64,7 @@ import {
   type Session,
   type FacetVocabularyEntry,
   type Node,
-  type NodeFacet,
+  type ResolvedFacet,
   type NodeKind,
   type NodeRef,
   type Edge,
@@ -411,7 +411,8 @@ export class LatticeService {
     return this.transaction(actor, (ctx) => removeFacet(ctx, parsed));
   }
 
-  async listFacets(actor: Actor, ref: NodeRef): Promise<NodeFacet[]> {
+  /** Every facet that applies to a node — authored, inherited, and negated — with its origin. */
+  async listFacets(actor: Actor, ref: NodeRef): Promise<ResolvedFacet[]> {
     return listFacets(await this.context(actor), nodeRefSchema.parse(ref));
   }
 

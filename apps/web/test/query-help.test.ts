@@ -4,7 +4,6 @@ import {
   describeUnsupported,
   segmentQuery,
   SYNTAX_HELP,
-  usesFacetFilter,
   wantsArchived,
 } from '../src/lib/query-help.js';
 import { highlightSpans } from '../src/lib/highlight.js';
@@ -90,14 +89,6 @@ describe('the local index tells the truth about what it did not do', () => {
 
   it('has nothing to say when everything was applied', () => {
     expect(describeUnsupported([])).toEqual([]);
-  });
-});
-
-describe('facet filters', () => {
-  it('recognises a facet clause anywhere in the tree', () => {
-    expect(usesFacetFilter(parseQuery('facet:discipline=art').query)).toBe(true);
-    expect(usesFacetFilter(parseQuery('inven -facet:platform').query)).toBe(true);
-    expect(usesFacetFilter(parseQuery('inven is:live').query)).toBe(false);
   });
 });
 

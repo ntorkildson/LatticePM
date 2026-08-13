@@ -114,10 +114,10 @@ describe('GET /search', () => {
     expect((await h.client.search('in:Game.Inventory')).results).toHaveLength(1);
     expect((await h.client.search('inven')).results).toHaveLength(1);
     // A facet set through the API comes back through `GET /search`. This used to assert zero
-    // hits, because the message provider projected and filtered on `node.facets_resolved` — the
-    // inherited set, M2 work, `{}` on every row — while the node corpus had already moved to the
-    // direct facets from `node_facet`. `facet:discipline=art` therefore meant one thing on the
-    // client index and another over HTTP. It means the same thing on all three surfaces now.
+    // hits, because the message provider projected and filtered on `node.facets_resolved` while
+    // that column was `{}` on every row, and the node corpus had been moved onto the authored
+    // rows to compensate — so `facet:discipline=art` meant one thing on the client index and
+    // another over HTTP. Migration 0007 filled the column in; all three surfaces read it.
     const byAudio = await h.client.search('facet:discipline=audio');
     expect(byAudio.errors).toEqual([]);
     expect(byAudio.results.map((result) => result.channelId)).toEqual([ids.mix]);
@@ -220,14 +220,13 @@ describe('GET /search/snapshot', () => {
     ]);
     // The handles the client index needs to answer `from:` and `has:assignee` without a join.
     expect(decoded.docs.every((doc) => doc.author === 'nate')).toBe(true);
-    // The facets a node actually carries, from `node_facet`.
+    // The facets a node actually carries, from `node.facets_resolved` — the effective set.
     //
-    // This used to assert `{}`, because the projection read `node.facets_resolved` — the
-    // *inherited* set, which is M2 work and is empty on every row today. The consequence was
-    // that `facet:discipline=art`, the design's own example query, matched nothing on the
-    // client index and later on the MCP one, silently. A filter that quietly matches nothing is
-    // worse than one that refuses, so the corpus now carries the direct facets and inheritance
-    // will widen this rather than switch it on.
+    // This asserted `{}` for a milestone, because the projection read a column nothing filled in.
+    // The consequence was that `facet:discipline=art`, the design's own example query, matched
+    // nothing on the client index and later on the MCP one, silently. Migration 0007 filled the
+    // column in, and the assertion is the same as when the corpus read authored rows because
+    // nothing above `CombatMix` carries a facet. The inheritance case is asserted below.
     expect(decoded.docs.find((doc) => doc.path.endsWith('CombatMix'))!.facets).toEqual({
       discipline: ['audio'],
     });
@@ -355,5 +354,163 @@ describe('GET /search/deltas', () => {
     expect((await raw(h, 'GET', '/search/deltas?after=nope')).status).toBe(400);
     expect((await raw(h, 'GET', '/search/deltas?after=0&limit=0')).status).toBe(400);
     expect((await raw(h, 'GET', '/search/deltas?after=0', { token: null })).status).toBe(401);
+  });
+});
+
+/**
+ * Inheritance, end to end across the two surfaces the server owns.
+ *
+ * `packages/search` proves the two engines agree given a resolved column; `packages/core` proves
+ * the column is right. What is only observable here is the third thing a synced client depends on:
+ * that tagging an *ancestor* produces deltas for every descendant whose document changed. That
+ * fan-out is a decision in `SUBTREE_KINDS`, not a consequence of anything, and without it a
+ * browser shows the ancestor gaining the facet and every node beneath it silently not.
+ */
+describe('facet inheritance across the corpus', () => {
+  it('a facet on an ancestor reaches a deep descendant in the snapshot', async () => {
+    const ids = await seed();
+    await h.client.facets.set({ path: 'Game' }, { key: 'discipline', value: 'eng' });
+
+    const snapshot = await h.client.searchSnapshot();
+    const provider = new LocalNodeProvider();
+    provider.loadSnapshot(snapshot);
+
+    const { results } = await new SearchService([provider]).collect(
+      parseQuery('facet:discipline=eng').query,
+    );
+    // Every node in the tree, because `Game` is the root of all of them and nothing negates.
+    expect(results.map((result) => result.path).sort()).toEqual([
+      'Game',
+      'Game.Audio',
+      'Game.Audio.CombatMix',
+      'Game.Inventory',
+      'Game.Inventory.InventoryUI',
+    ]);
+
+    // And the same query over HTTP, against the SQL engine, finds the messages hanging off those
+    // nodes. One filter, one meaning — the property this milestone exists to restore.
+    const overHttp = await h.client.search('facet:discipline=eng');
+    expect(overHttp.errors).toEqual([]);
+    expect(overHttp.results.map((result) => result.channelId).sort()).toEqual(
+      [ids.mix, ids.ui].sort(),
+    );
+  });
+
+  it('emits a delta for every descendant whose resolved set changed', async () => {
+    await seed();
+    const provider = new LocalNodeProvider();
+    provider.loadSnapshot(await h.client.searchSnapshot());
+
+    // One call, one event, five documents. A client fed only the event's own node would keep four
+    // stale rows and answer `facet:` wrongly from them, forever, with nothing to notice it.
+    await h.client.facets.set({ path: 'Game' }, { key: 'discipline', value: 'eng' });
+
+    const page = await h.client.searchDeltas(provider.version);
+    expect(page.deltas).toHaveLength(1);
+    expect(page.deltas[0]!.upserts).toHaveLength(5);
+
+    for (const delta of page.deltas) expect(provider.applyDelta(delta)).toBe('applied');
+
+    const { results } = await new SearchService([provider]).collect(
+      parseQuery('facet:discipline=eng').query,
+    );
+    expect(results).toHaveLength(5);
+
+    // And removing it walks the whole subtree back, rather than stranding the descendants tagged.
+    await h.client.facets.remove({ path: 'Game' }, { key: 'discipline', value: 'eng' });
+    const after = await h.client.searchDeltas(provider.version);
+    for (const delta of after.deltas) expect(provider.applyDelta(delta)).toBe('applied');
+
+    const { results: none } = await new SearchService([provider]).collect(
+      parseQuery('facet:discipline=eng').query,
+    );
+    expect(none).toEqual([]);
+  });
+
+  it('lands on the same corpus as a fresh snapshot after a facet change', async () => {
+    await seed();
+    const provider = new LocalNodeProvider();
+    provider.loadSnapshot(await h.client.searchSnapshot());
+
+    await h.client.facets.set({ path: 'Game' }, { key: 'discipline', value: 'eng' });
+    await h.client.facets.set(
+      { path: 'Game.Inventory' },
+      { key: 'discipline', value: 'eng', negated: true },
+    );
+
+    const page = await h.client.searchDeltas(provider.version);
+    for (const delta of page.deltas) expect(provider.applyDelta(delta)).toBe('applied');
+
+    const fresh = new LocalNodeProvider();
+    fresh.loadSnapshot(await h.client.searchSnapshot());
+
+    const matches = async (target: LocalNodeProvider): Promise<string[]> => {
+      const { results } = await new SearchService([target]).collect(
+        parseQuery('facet:discipline=eng').query,
+      );
+      return results.map((result) => result.path).sort();
+    };
+
+    // The negation excludes `Game.Inventory` and everything under it, on both.
+    expect(await matches(provider)).toEqual(['Game', 'Game.Audio', 'Game.Audio.CombatMix']);
+    expect(await matches(provider)).toEqual(await matches(fresh));
+  });
+});
+
+/**
+ * `GET /nodes/:ref/facets` after inheritance.
+ *
+ * Lives in this file rather than nodes.test.ts because the claim is about agreement: the endpoint
+ * and `facet:` search read the same resolved column, and a test that asserted one without the
+ * other is exactly how they drifted apart last time.
+ */
+describe('GET /nodes/:ref/facets', () => {
+  it('returns inherited values alongside authored ones, each saying which it is', async () => {
+    await seed();
+    await h.client.facets.set({ path: 'Game' }, { key: 'discipline', value: 'eng' });
+
+    const facets = await h.client.facets.list({ path: 'Game.Audio.CombatMix' });
+    expect(facets.map((f) => ({ key: f.key, value: f.value, origin: f.origin }))).toEqual([
+      { key: 'discipline', value: 'audio', origin: 'authored' },
+      { key: 'discipline', value: 'eng', origin: 'inherited' },
+    ]);
+
+    // The ancestor comes back with enough to link to it, which is the only useful thing to do
+    // with "inherited".
+    const inherited = facets.find((f) => f.origin === 'inherited')!;
+    expect(inherited.source).toMatchObject({ path: 'Game', title: 'Game' });
+    expect(inherited.setAt).toBeInstanceOf(Date);
+
+    // What the endpoint reports and what search matches are the same set.
+    const index = new LocalNodeProvider();
+    index.loadSnapshot(await h.client.searchSnapshot());
+    const { results } = await new SearchService([index]).collect(
+      parseQuery('facet:discipline=eng').query,
+    );
+    expect(results.map((r) => r.path)).toContain('Game.Audio.CombatMix');
+  });
+
+  it('reports a negation as an authored refusal, not as a value the node carries', async () => {
+    await seed();
+    await h.client.facets.set({ path: 'Game' }, { key: 'discipline', value: 'eng' });
+    await h.client.facets.set(
+      { path: 'Game.Audio' },
+      { key: 'discipline', value: 'eng', negated: true },
+    );
+
+    const facets = await h.client.facets.list({ path: 'Game.Audio' });
+    expect(facets).toEqual([
+      expect.objectContaining({
+        key: 'discipline',
+        value: 'eng',
+        origin: 'negated',
+        negated: true,
+      }),
+    ]);
+
+    // And the descendant sees neither the value nor a source for it.
+    expect(await h.client.facets.list({ path: 'Game.Audio.CombatMix' })).toEqual([
+      expect.objectContaining({ key: 'discipline', value: 'audio', origin: 'authored' }),
+    ]);
   });
 });

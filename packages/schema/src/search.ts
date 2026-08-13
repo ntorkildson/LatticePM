@@ -46,7 +46,13 @@ export const nodeSnapshotRowSchema = z.object({
   state: stateKeySchema,
   /** The fixed category the literal state rolls up to. This is what `is:` filters against. */
   stateCategory: stateCategorySchema,
-  /** `node.facets_resolved`. `{}` until facet inheritance lands; indexed regardless. */
+  /**
+   * `node.facets_resolved`: the effective set, inherited values included, since migration 0007.
+   *
+   * This is what gives the in-browser index inheritance without teaching it anything about
+   * ancestry. The client has always matched `facet:` against this map; the map now holds the
+   * resolved answer, so a node matches a facet set on an ancestor with no round trip.
+   */
   facets: z.record(z.array(z.string())),
   /** Assignee (owner) handle, not id — the client index resolves `has:assignee` without a join. */
   assignee: z.string().nullable(),

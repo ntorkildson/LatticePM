@@ -18,7 +18,12 @@ import {
 } from './auth.js';
 import { edgeSchema, type Edge } from './edge.js';
 import { eventSchema, type Event } from './event.js';
-import { nodeFacetSchema, type NodeFacet } from './facet.js';
+import {
+  nodeFacetSchema,
+  resolvedFacetSchema,
+  type NodeFacet,
+  type ResolvedFacet,
+} from './facet.js';
 import {
   channelSettingsSchema,
   channelUnreadSchema,
@@ -174,6 +179,19 @@ export function encodeNodeFacet(facet: NodeFacet): NodeFacetWire {
 
 export function decodeNodeFacet(wire: NodeFacetWire): NodeFacet {
   return { ...wire, setAt: decodeDate(wire.setAt) };
+}
+
+export const resolvedFacetWireSchema = resolvedFacetSchema.extend({
+  setAt: isoTimestampSchema.nullable(),
+});
+export type ResolvedFacetWire = z.infer<typeof resolvedFacetWireSchema>;
+
+export function encodeResolvedFacet(facet: ResolvedFacet): ResolvedFacetWire {
+  return { ...facet, setAt: facet.setAt === null ? null : encodeDate(facet.setAt) };
+}
+
+export function decodeResolvedFacet(wire: ResolvedFacetWire): ResolvedFacet {
+  return { ...wire, setAt: wire.setAt === null ? null : decodeDate(wire.setAt) };
 }
 
 export const principalWireSchema = principalSchema.extend({
@@ -986,7 +1004,16 @@ export type DigestPageWire = z.infer<typeof digestPageWireSchema>;
 
 export const unreadListWireSchema = z.object({ channels: z.array(channelUnreadWireSchema) });
 
-export const facetListWireSchema = z.object({ facets: z.array(nodeFacetWireSchema) });
+/**
+ * `GET /nodes/:ref/facets`.
+ *
+ * Every entry is a superset of the authored-row shape this returned before inheritance landed, so
+ * a client reading `key`, `value`, and `negated` is unaffected. What changed is the population:
+ * the list now also contains values inherited from ancestors, each tagged `origin: 'inherited'`
+ * and carrying the ancestor in `source`. A caller that wants only what this node itself asserts
+ * filters on `origin !== 'inherited'`.
+ */
+export const facetListWireSchema = z.object({ facets: z.array(resolvedFacetWireSchema) });
 export const edgeListWireSchema = z.object({ edges: z.array(edgeWireSchema) });
 export const principalListWireSchema = z.object({ principals: z.array(principalWireSchema) });
 export const workflowListWireSchema = z.object({ workflows: z.array(workflowSchema) });

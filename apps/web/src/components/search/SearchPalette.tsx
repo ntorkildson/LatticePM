@@ -6,10 +6,8 @@ import { highlightSpans } from '../../lib/highlight.js';
 import { nodeHref, useNavigate } from '../../lib/router.js';
 import {
   describeUnsupported,
-  FACET_INHERITANCE_NOT_LIVE,
   segmentQuery,
   SYNTAX_HELP,
-  usesFacetFilter,
   wantsArchived,
 } from '../../lib/query-help.js';
 import { readJson, STORAGE_KEYS, writeJson } from '../../lib/storage.js';
@@ -191,7 +189,6 @@ export function SearchPalette({ onClose }: { onClose: () => void }): React.JSX.E
   }, [cursor, outcome.results, messageResults]);
 
   const unsupportedNotes = describeUnsupported(outcome.unsupported);
-  const facetNotice = usesFacetFilter(parsed.query);
 
   return (
     <div
@@ -259,15 +256,6 @@ export function SearchPalette({ onClose }: { onClose: () => void }): React.JSX.E
               </li>
             ))}
           </ul>
-        )}
-
-        {facetNotice && (
-          <p
-            className="border-b border-line bg-surface-2 px-4 py-2 text-[12px] text-ink-dim"
-            data-testid="facet-notice"
-          >
-            {FACET_INHERITANCE_NOT_LIVE}
-          </p>
         )}
 
         {showHelp && <SyntaxHelp onPick={(form) => setSource(form)} />}

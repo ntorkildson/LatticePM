@@ -301,13 +301,16 @@ describe('field filters, pushed into SQL', () => {
    * The regression this suite did not catch for a milestone.
    *
    * `Game.Inventory.UI` carries `discipline=art` in `node_facet`, and this asserted `[]` —
-   * because both the projection and the push-down read `node.facets_resolved`, the *inherited*
-   * set, which is M2 work and `{}` on every row. The node corpus had already been moved onto
-   * the direct facets, so the same filter meant two different things depending on whether the
-   * question arrived at the client index or at `GET /search`. The old fixture hid it by writing
-   * straight into `facets_resolved`, which nothing in production ever does.
+   * because both the projection and the push-down read `node.facets_resolved`, which was `{}` on
+   * every row for want of anything to fill it. The node corpus had been moved onto the authored
+   * rows to compensate, so the same filter meant two different things depending on whether the
+   * question arrived at the client index or at `GET /search`.
+   *
+   * Migration 0007 closed it from the other end: the resolved column is real, both surfaces read
+   * it again, and they agree. This assertion is unchanged because the answer is unchanged — the
+   * node is tagged directly and nothing above it carries the value.
    */
-  it('matches a directly tagged node, not the empty resolved column', async () => {
+  it('matches a tagged node through the resolved column', async () => {
     expect(await texts('facet:discipline=art')).toEqual([ids.m3]);
     // Multi-valued: the same node also carries `system=ui`, and either value matches.
     expect(await texts('facet:discipline=art facet:system=ui')).toEqual([ids.m3]);

@@ -45,8 +45,26 @@ export async function buildNodeSnapshot(db: Database): Promise<NodeSnapshot> {
  * descendant's `archived_at`. Both write one event, naming only the node the caller acted on. A
  * client fed just that event keeps a subtree of stale paths — and stale paths are exactly what
  * `in:` and `path:` filters would then quietly answer from.
+ *
+ * `facet.set` and `facet.removed` joined the list in M4, and for exactly the same reason. Since
+ * migration 0007 the corpus projects `node.facets_resolved`, so tagging an area with
+ * `discipline:art` changes the document of every node beneath it while still writing one event
+ * against the area. Left off this list, a synced client would show the ancestor gaining the facet
+ * and every descendant silently not — an index that disagrees with the server about the query the
+ * milestone exists to make work.
+ *
+ * The fan-out is deliberately unconditional rather than conditioned on `facet_key.inheritable` or
+ * on the value having actually changed. Both conditions are knowable, and neither is worth
+ * knowing: a non-inheritable key re-emits its subtree's documents unchanged, which costs one
+ * projection and leaves every client's index bit-identical. Being over-broad here is free;
+ * being under-broad is a stale index.
  */
-const SUBTREE_KINDS: ReadonlySet<string> = new Set(['node.moved', 'node.archived']);
+const SUBTREE_KINDS: ReadonlySet<string> = new Set([
+  'node.moved',
+  'node.archived',
+  'facet.set',
+  'facet.removed',
+]);
 
 function uuidList(ids: readonly string[]): SQL {
   return sql.join(

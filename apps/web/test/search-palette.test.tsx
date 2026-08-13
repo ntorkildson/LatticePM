@@ -99,16 +99,16 @@ describe('SearchPalette', () => {
     expect(screen.getAllByTestId('search-result')[0]).toHaveTextContent('Retired');
   });
 
-  it('matches the facets authored on a node, and says only inheritance is missing', async () => {
-    // The snapshot carries each node's direct `node_facet` rows, so this is a real hit rather
-    // than the zero results this box used to return. The notice that survives is about the half
-    // that genuinely is not live: a child does not match a facet its ancestor carries.
+  it('matches a facet without apologising for it', async () => {
+    // The snapshot carries `node.facets_resolved`, which since migration 0007 is the effective
+    // set — a node's own facets plus everything it inherits. There is no longer a half of this
+    // filter that does not work, so there is no notice, and a stale caveat telling somebody to
+    // stop using a filter that works is worse than none.
     const { user } = open();
     await user.type(screen.getByTestId('search-input'), 'facet:discipline=audio');
 
     expect(screen.getAllByTestId('search-result')[0]).toHaveTextContent('Audio');
-    expect(screen.getByTestId('facet-notice')).toHaveTextContent(/inheritance is M2/i);
-    expect(screen.getByTestId('facet-notice')).not.toHaveTextContent(/not live/i);
+    expect(screen.queryByTestId('facet-notice')).toBeNull();
   });
 
   it('reports a clause the local index could not evaluate', async () => {

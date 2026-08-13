@@ -3,10 +3,10 @@ import type {
   Edge,
   Event,
   FacetVocabularyEntry,
-  NodeFacet,
   NodeKind,
   Principal,
   Proposal,
+  ResolvedFacet,
   Workflow,
 } from '@lattice/schema';
 import type { ResolvedNodeResult, SubtreeEntry } from '@lattice/sdk';
@@ -108,7 +108,7 @@ export function useEdges(nodeId: string | null): UseQueryResult<Edge[]> {
   });
 }
 
-export function useFacets(nodeId: string | null): UseQueryResult<NodeFacet[]> {
+export function useFacets(nodeId: string | null): UseQueryResult<ResolvedFacet[]> {
   const { client } = useLattice();
   return useQuery({
     queryKey: queryKeys.facets(nodeId ?? ''),

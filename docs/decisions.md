@@ -368,6 +368,46 @@ vocabulary, not a transport: `@lattice/search` is a pure library over `@lattice/
 driver, no socket, and no framework, and the alternative is a second definition of an indexed node.
 The eslint boundary is unchanged and still green.
 
+### Facet resolution is a database trigger, not service-layer code (M4)
+
+The entry above says inheritance "will widen" the direct facets the corpus reads. Migration 0007
+did the opposite and better thing: `node.facets_resolved` became real, and both surfaces went back
+to reading it. The rule is the doc's (§12) —
+`resolved(n) = inherited(n) + own positive − own negated`, where `inherited(n)` is the parent's
+_resolved_ set filtered by `facet_key.inheritable`.
+
+Chaining through the parent's resolved set rather than through authored rows is what makes negation
+total: a value struck out on a node never reaches anything beneath it, which is the only thing
+"this subtree does not carry it" can usefully mean. Inheritability governs propagation only — a
+node's own facets are in its own resolved set whatever the flag says, so a non-inheritable key tags
+exactly the node somebody tagged.
+
+**It lives in the database because there are already three writers of this graph** — the HTTP
+server, the MCP server, and the template and migration scripts — and nothing stops a fourth from
+being a psql session during an incident. A derived column maintained by application code is correct
+exactly as long as every writer remembers, and a resolved set that is silently stale is worse than
+one that is empty: `{}` makes a query return nothing, which somebody notices, while a stale set
+makes it return the wrong rows, which nobody does. `packages/core` therefore asserts authored rows
+and never writes the resolved column at all.
+
+The recompute is a level sweep over the affected subtree — `<@` for membership, `nlevel(path)` for
+order, one set-based UPDATE per level, parents before children. Not a recursive CTE, whose
+recursive term may contain neither aggregates nor `EXCEPT`, and this rule needs both. The triggers
+are statement-level with transition tables, because `moveNode` rewrites a whole subtree's paths in
+one statement and a per-row trigger would make that quadratic.
+
+One consequence reaches past the database. The corpus projects `facets_resolved`, so a facet set on
+an ancestor changes every descendant's search document while still writing one event — which is why
+`facet.set` and `facet.removed` joined `node.moved` and `node.archived` in `SUBTREE_KINDS`. Without
+that, a synced browser would show the ancestor gaining the facet and every node beneath it silently
+not.
+
+`GET /nodes/:ref/facets` now returns the effective set with an `origin` on every entry —
+`authored`, `inherited` (naming the nearest ancestor that authored it and still carries it), or
+`negated`. The endpoint and `facet:` search read the same column, so they cannot disagree; the
+previous arrangement, where one read `node_facet` and the other read `facets_resolved`, is the
+mistake this whole document is about.
+
 ## Things left undone, deliberately
 
 ### In the MCP layer

@@ -33,13 +33,20 @@ import { authorize, type OperationContext } from './context.js';
  * **Archived nodes are included.** "Include archived" is a per-query toggle in the language
  * (`is:archived`, `has:archived`); filtering here would make it unanswerable.
  *
- * **Facets come from `node_facet`, not from `node.facets_resolved`.** The resolved column is
- * M2 work and is `{}` on every row today, so projecting it shipped an index in which
- * `facet:discipline=art` — the design's own example query — matched nothing, on the client and
- * over MCP alike. A filter that silently matches nothing is the failure mode both this file and
- * `@lattice/search` exist to refuse, so the direct facets are aggregated here instead. Negated
- * rows are excluded: a negation says the node does *not* carry the value. When inheritance
- * lands, this join is what `facets_resolved` replaces.
+ * **Facets come from `node.facets_resolved`.** They used to be aggregated from `node_facet` by a
+ * join right here, because the resolved column was `{}` on every row and projecting it shipped an
+ * index in which `facet:discipline=art` — the design's own example query — matched nothing, on
+ * the client and over MCP alike. Migration 0007 made the column real and trigger-maintained, so
+ * the join is gone and this projection carries the *effective* set: inherited from ancestors,
+ * plus the node's own, minus its own negations.
+ *
+ * That one-word change is what gives the browser's `LocalNodeProvider` inheritance for free. The
+ * client index has always matched `facet:` against whatever this column contained; it now
+ * contains the right answer, so a node matches a facet set on an ancestor without the client
+ * learning anything about ancestry, and without a round trip.
+ *
+ * It also puts the two surfaces back in agreement: `packages/search/src/pg/sql.ts` pushes
+ * `facet:` down to the same column. One filter, one meaning, whichever surface asked.
  */
 
 /**
@@ -56,7 +63,7 @@ const NODE_DOC_SELECT = sql`
          n.kind                                            AS "nodeKind",
          n.state                                           AS state,
          n.state_category                                  AS "stateCategory",
-         coalesce(facets.facets, '{}'::jsonb)              AS facets,
+         n.facets_resolved                                 AS facets,
          assignee.handle                                   AS assignee,
          pm.handle                                         AS pm,
          author.handle                                     AS author,
@@ -66,15 +73,7 @@ const NODE_DOC_SELECT = sql`
     FROM node n
     LEFT JOIN principal assignee ON assignee.id = n.assignee_id
     LEFT JOIN principal pm       ON pm.id = n.pm_id
-    LEFT JOIN principal author   ON author.id = n.created_by
-    LEFT JOIN (
-      SELECT grouped.node_id, jsonb_object_agg(grouped.key, grouped.values) AS facets
-        FROM (SELECT nf.node_id, nf.key, jsonb_agg(nf.value ORDER BY nf.value) AS values
-                FROM node_facet nf
-               WHERE nf.negated = false
-               GROUP BY nf.node_id, nf.key) grouped
-       GROUP BY grouped.node_id
-    ) facets ON facets.node_id = n.id`;
+    LEFT JOIN principal author   ON author.id = n.created_by`;
 
 /** The shape `to_jsonb` produces from the projection above. */
 interface DocRow {

@@ -1,14 +1,24 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { facetValue, nodeFacet } from '@lattice/db';
-import type { NodeFacet, RemoveFacetInput, SetFacetInput } from '@lattice/schema';
+import type { NodeFacet, RemoveFacetInput, ResolvedFacet, SetFacetInput } from '@lattice/schema';
 import { authorize, type OperationContext } from './context.js';
 import { NotFoundError, ValidationError } from './errors.js';
 import { appendEvent } from './events.js';
 import { resolveNodeRef } from './nodes.js';
 
 /**
- * Facets carry aspect (§1). M1 stores authored rows only; resolving inheritance into
- * `node.facets_resolved` is M2 (§12), so that column stays `{}` and no query reads it yet.
+ * Facets carry aspect (§1).
+ *
+ * This file writes *authored* rows — the assertions somebody made about a node, negations
+ * included. It does not compute the effective set and never writes `node.facets_resolved`.
+ * Resolution belongs to the database as of migration 0007: triggers recompute the affected
+ * subtree whenever a row here changes, whenever a node moves, and whenever a node is created.
+ *
+ * That split is the point. There are three writers of this graph already (the HTTP server, the
+ * MCP server, the template and migration scripts) and a derived column maintained by application
+ * code is correct only as long as every writer remembers. A resolved set that is silently stale
+ * is worse than one that is empty — see 0007_facet_inheritance.sql, F1 — so the service layer
+ * asserts and the database resolves.
  *
  * Values must exist in the registry. This is the rule that keeps a taxonomy a taxonomy: without
  * it an agent writes `discipline:artwork` on Monday, `discipline:Art` on Tuesday, and every query
@@ -131,21 +141,101 @@ export async function removeFacet(
   return { eventSeq };
 }
 
-/** Facets authored directly on a node. Inherited values are M2. */
+/** The row shape the resolved-facet query below produces. */
+interface ResolvedFacetRow extends Record<string, unknown> {
+  key: string;
+  value: string;
+  origin: ResolvedFacet['origin'];
+  negated: boolean;
+  set_by: string | null;
+  set_at: Date | string | null;
+  source_id: string | null;
+  source_path: string | null;
+  source_title: string | null;
+}
+
+/**
+ * Every facet that applies to a node, and where each one came from.
+ *
+ * Three populations in one list, which is the whole point: what this node asserts, what it
+ * inherits, and what it refuses. A panel that showed only the first says "no facets" about a node
+ * that a query would return for `facet:discipline=art`, and those two answers disagreeing is the
+ * confusion this endpoint exists to end.
+ *
+ * The effective set is read from `node.facets_resolved` rather than recomputed here. It is the
+ * same column search matches against (§12, migration 0007), so this endpoint cannot drift from
+ * what `facet:` finds — if it disagreed, one of them would be lying and there would be no way to
+ * tell which.
+ *
+ * **Attributing an inherited value** is the only interesting part. `source` is the *nearest*
+ * strict ancestor that authors the value positively and still carries it in its own resolved set.
+ * "Still carries it" is what makes the answer right when the chain has a negation in it: for
+ * area(+art) → feature(−art) → task(+art) → subtask, the honest source for subtask is the task,
+ * not the area, and ordering by `nlevel(path)` descending picks it. The ancestor's own resolved
+ * set is checked through `@>`, which the `node_facets_gin` index answers.
+ */
 export async function listFacets(
   ctx: OperationContext,
   ref: SetFacetInput['node'],
-): Promise<NodeFacet[]> {
+): Promise<ResolvedFacet[]> {
   const target = (await resolveNodeRef(ctx.exec, ref)).node;
   authorize(ctx, 'read', target);
 
-  const rows = await ctx.exec.select().from(nodeFacet).where(eq(nodeFacet.nodeId, target.id));
-  return rows.map((row) => ({
-    nodeId: row.nodeId,
+  const result = await ctx.exec.execute<ResolvedFacetRow>(sql`
+    WITH own AS (
+      SELECT nf.key, nf.value, nf.negated, nf.set_by, nf.set_at
+        FROM node_facet nf
+       WHERE nf.node_id = ${target.id}::uuid
+    ),
+    effective AS (
+      SELECT e.key AS key, ev.value AS value
+        FROM node n
+        CROSS JOIN LATERAL jsonb_each(n.facets_resolved) AS e(key, value)
+        CROSS JOIN LATERAL jsonb_array_elements_text(e.value) AS ev(value)
+       WHERE n.id = ${target.id}::uuid
+    )
+    SELECT o.key                                                  AS key,
+           o.value                                                AS value,
+           CASE WHEN o.negated THEN 'negated' ELSE 'authored' END AS origin,
+           o.negated                                              AS negated,
+           o.set_by                                               AS set_by,
+           o.set_at                                               AS set_at,
+           NULL::uuid                                             AS source_id,
+           NULL::text                                             AS source_path,
+           NULL::text                                             AS source_title
+      FROM own o
+    UNION ALL
+    SELECT f.key, f.value, 'inherited', false, src.set_by, src.set_at,
+           src.id, src.path::text, src.title
+      FROM effective f
+      LEFT JOIN LATERAL (
+             SELECT a.id, a.path, a.title, anf.set_by, anf.set_at
+               FROM node a
+               JOIN node_facet anf ON anf.node_id = a.id
+                                  AND anf.key = f.key
+                                  AND anf.value = f.value
+                                  AND NOT anf.negated
+              WHERE a.id <> ${target.id}::uuid
+                AND ${target.path}::ltree <@ a.path
+                AND a.facets_resolved @> jsonb_build_object(f.key, jsonb_build_array(f.value))
+              ORDER BY nlevel(a.path) DESC
+              LIMIT 1
+           ) src ON true
+     WHERE NOT EXISTS (SELECT 1 FROM own o WHERE o.key = f.key AND o.value = f.value)
+     ORDER BY key, value
+  `);
+
+  return result.rows.map((row) => ({
+    nodeId: target.id,
     key: row.key,
     value: row.value,
     negated: row.negated,
-    setBy: row.setBy,
-    setAt: row.setAt,
+    origin: row.origin,
+    setBy: row.set_by,
+    setAt: row.set_at === null ? null : new Date(row.set_at),
+    source:
+      row.source_id === null
+        ? null
+        : { id: row.source_id, path: row.source_path!, title: row.source_title! },
   }));
 }

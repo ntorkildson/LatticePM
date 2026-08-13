@@ -23,37 +23,37 @@ import { compileGlob } from '../glob.js';
  */
 
 /**
- * A node's facets, aggregated from `node_facet`.
+ * A node's facets: `node.facets_resolved`, read straight off the row.
  *
- * Not `node.facets_resolved`: that column is the *inherited* set, which is M2 work and is `{}`
- * on every row today, so reading it made `facet:discipline=art` — the design's own example
- * query — match nothing here while the same filter matched correctly through the node corpus.
- * One filter meaning two different things depending on which surface asked is exactly the
- * silent wrongness this planner exists to refuse, so both the projection and the push-down read
- * the direct facets, matching `NODE_DOC_SELECT` in `@lattice/core`. Negated rows are excluded:
- * a negation says the node does *not* carry the value. When inheritance lands, this join is
- * what `facets_resolved` replaces.
+ * This used to be a `LEFT JOIN LATERAL` that aggregated `node_facet` per candidate row, with a
+ * comment explaining that it was standing in for `facets_resolved` until inheritance existed —
+ * the column was `{}` on every row, so reading it made `facet:discipline=art`, the design's own
+ * example query, match nothing. Migration 0007 made the column real and trigger-maintained, so
+ * the stand-in is gone and there is no join here at all.
  *
- * `LEFT JOIN LATERAL` rather than a grouped scan of the whole table, because this query already
- * has a `node` row in hand and `node_facet`'s primary key leads with `node_id`.
+ * Three things got better at once, which is why this is the shape the planner wanted all along:
+ *
+ *  - **The answer is now the right one.** `facet:` matches a node that inherits the value from an
+ *    ancestor, which is what a facet has always meant in the design and what the client-side
+ *    matcher — reading the same resolved set through the node corpus — now also answers. One
+ *    filter, one meaning, whichever surface asked.
+ *  - **The push-down is cheaper.** A per-row lateral aggregate becomes a column reference, and
+ *    `node_facets_gin` (jsonb_ops) can serve `@>` and `?` directly instead of the planner having
+ *    to materialise a jsonb object per candidate before testing it.
+ *  - **Negation is total without any help.** See below.
  */
-export const FACETS_JOIN = `
-    LEFT JOIN LATERAL (
-      SELECT jsonb_object_agg(grouped.key, grouped.values) AS facets
-        FROM (SELECT nf.key, jsonb_agg(nf.value ORDER BY nf.value) AS values
-                FROM node_facet nf
-               WHERE nf.node_id = n.id AND nf.negated = false
-               GROUP BY nf.key) grouped
-    ) facets ON true`;
 
 /**
- * The expression that reads the join above.
+ * The expression every facet clause reads.
  *
- * `coalesce` is load-bearing, not defensive: the lateral yields `NULL` for a node with no
- * facets, and `NOT (NULL @> …)` is `NULL`, which would quietly drop untagged nodes from
- * `-facet:system=ui`. An empty object keeps negation total, as it is on the client.
+ * The `coalesce` survives the rewrite even though `facets_resolved` is `NOT NULL DEFAULT '{}'`
+ * and the message query reaches `node` by an inner join, so no NULL can arrive here today. It
+ * stays because of what it protects: `NOT (NULL @> …)` is `NULL`, not `TRUE`, and that would
+ * quietly drop untagged nodes from `-facet:system=ui` rather than matching them. Negation being
+ * total is the property this planner exists to preserve, and it should not become a fact about
+ * how the `node` row happened to get into the query.
  */
-export const FACETS_COLUMN = `coalesce(facets.facets, '{}'::jsonb)`;
+export const FACETS_COLUMN = `coalesce(n.facets_resolved, '{}'::jsonb)`;
 
 export class Params {
   readonly values: unknown[] = [];

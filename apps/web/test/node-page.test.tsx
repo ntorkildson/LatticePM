@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { LatticeApiError, type LatticeClient } from '@lattice/sdk';
-import type { Node, Proposal, Workflow } from '@lattice/schema';
+import type { Node, Proposal, ResolvedFacet, Workflow } from '@lattice/schema';
 import { NodePage } from '../src/components/node/NodePage.js';
 import { fixtureId, renderWithLattice } from './harness.js';
 
@@ -92,6 +92,7 @@ function stub(
     node?: Partial<Node>;
     patch?: ReturnType<typeof vi.fn>;
     proposals?: Proposal[];
+    facets?: ResolvedFacet[];
   } = {},
 ): {
   client: LatticeClient;
@@ -111,7 +112,10 @@ function stub(
     },
     workflows: { list: () => Promise.resolve([ART]) },
     edges: { listForNode: () => Promise.resolve([]) },
-    facets: { list: () => Promise.resolve([]), vocabulary: () => Promise.resolve([]) },
+    facets: {
+      list: () => Promise.resolve(overrides.facets ?? []),
+      vocabulary: () => Promise.resolve([]),
+    },
     events: { list: () => Promise.resolve({ events: [], nextCursor: null }) },
     principals: {
       list: () =>
@@ -341,5 +345,63 @@ describe('NodePage', () => {
 
     await waitFor(() => expect(screen.getByTestId('toast')).toHaveTextContent(/has moved to/));
     expect(window.location.hash).toBe(`#/n/${encodeURIComponent(NODE.path)}`);
+  });
+});
+
+/**
+ * The facet panel after inheritance (§12, migration 0007).
+ *
+ * One claim, and it is about affordances rather than rendering: an inherited chip must not offer
+ * a remove button. There is no row on this node to delete — the value lives on an ancestor — so
+ * an × there either does nothing or, if somebody later "fixes" it by passing the ancestor's id,
+ * quietly untags an entire subtree from a panel that says it is about one node.
+ */
+describe('FacetPanel', () => {
+  const facet = (over: Partial<ResolvedFacet>): ResolvedFacet => ({
+    nodeId: NODE.id,
+    key: 'discipline',
+    value: 'art',
+    negated: false,
+    origin: 'authored',
+    source: null,
+    setBy: null,
+    setAt: new Date(0),
+    ...over,
+  });
+
+  it('shows authored, inherited, and negated values, and only offers × on the node’s own', async () => {
+    render({
+      facets: [
+        facet({ key: 'discipline', value: 'art', origin: 'authored' }),
+        facet({
+          key: 'platform',
+          value: 'pc',
+          origin: 'inherited',
+          source: { id: fixtureId('game'), path: 'Game', title: 'Game' },
+        }),
+        facet({ key: 'system', value: 'ui', origin: 'negated', negated: true }),
+      ],
+    });
+
+    const chips = await screen.findAllByTestId('facet-chip');
+    expect(chips.map((chip) => chip.getAttribute('data-origin'))).toEqual([
+      'authored',
+      'inherited',
+      'negated',
+    ]);
+
+    // Authored and negated are this node's own assertions, so both are removable.
+    expect(screen.getByLabelText('Remove discipline:art')).toBeInTheDocument();
+    expect(screen.getByLabelText('Remove system:ui')).toBeInTheDocument();
+    // The inherited one is not, and instead links to where the decision was actually made.
+    expect(screen.queryByLabelText('Remove platform:pc')).toBeNull();
+    expect(within(chips[1]!).getByRole('link')).toHaveAttribute('href', '#/n/' + fixtureId('game'));
+  });
+
+  it('says nothing is set here AND nothing is inherited, which are different claims', async () => {
+    render({ facets: [] });
+    expect(
+      await screen.findByText(/nothing set here, and nothing inherited from an ancestor/i),
+    ).toBeInTheDocument();
   });
 });

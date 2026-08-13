@@ -12,6 +12,7 @@ import {
   decodeNode,
   decodeNodeBrief,
   decodeNodeFacet,
+  decodeResolvedFacet,
   decodeApiToken,
   decodePathGrant,
   decodePrincipal,
@@ -128,6 +129,7 @@ import {
   type NodeSnapshot,
   type PatchNodeInput,
   type Principal,
+  type ResolvedFacet,
   type SearchResponse,
   type StateRollup,
   type UpdateWorkflowInput,
@@ -868,13 +870,21 @@ export class LatticeClient {
   // -------------------------------------------------------------------------
 
   readonly facets = {
-    list: async (ref: NodeRefLike): Promise<NodeFacet[]> => {
+    /**
+     * Every facet that applies to a node, each saying where it came from.
+     *
+     * Authored rows, values inherited from ancestors (with the ancestor in `source`), and this
+     * node's own negations, in one list. Filter on `origin` for the narrower questions: the
+     * effective set is `origin !== 'negated'`, and what this node itself asserts is
+     * `origin !== 'inherited'`.
+     */
+    list: async (ref: NodeRefLike): Promise<ResolvedFacet[]> => {
       const response = await this.http.request(
         'GET',
         `/nodes/${refSegment(ref)}/facets`,
         facetListWireSchema,
       );
-      return response.data.facets.map(decodeNodeFacet);
+      return response.data.facets.map(decodeResolvedFacet);
     },
 
     set: async (

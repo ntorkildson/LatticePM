@@ -95,9 +95,24 @@ describe('search', () => {
   });
 
   it('resolves field filters against structured columns', async () => {
-    expect(await paths('facet:system=ui')).toEqual(['Game.Inventory.UI']);
+    // Facets are matched against the *resolved* set, so a tag on `Game.Inventory.UI` selects the
+    // three tasks beneath it as well (§12, migration 0007). Nothing in this server knows that:
+    // the corpus projects `node.facets_resolved`, the database keeps it right, and MCP gets
+    // inheritance without a line of code — which is the point of resolving it in one place.
+    expect(await paths('facet:system=ui')).toEqual([
+      'Game.Inventory.UI',
+      'Game.Inventory.UI.ControllerNav',
+      'Game.Inventory.UI.DragDrop',
+      'Game.Inventory.UI.IconSet',
+    ]);
+    // `IconSet` is a leaf, so a tag on it selects it alone. Inheritance has a direction.
     expect(await paths('facet:discipline=art')).toEqual(['Game.Inventory.UI.IconSet']);
-    expect(await paths('facet:milestone')).toEqual(['Game.Inventory.UI']);
+    expect(await paths('facet:milestone')).toEqual([
+      'Game.Inventory.UI',
+      'Game.Inventory.UI.ControllerNav',
+      'Game.Inventory.UI.DragDrop',
+      'Game.Inventory.UI.IconSet',
+    ]);
     expect(await paths('kind:area')).toEqual(['Game', 'Tech', 'Tech.Pipeline']);
     expect(await paths('assignee:dana')).toEqual([
       'Game.Inventory.UI',
