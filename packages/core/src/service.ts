@@ -4,6 +4,10 @@ import {
   archiveNodeInputSchema,
   createEdgeInputSchema,
   createFacetKeyInputSchema,
+  createLensInputSchema,
+  evaluateLensQuerySchema,
+  listLensesQuerySchema,
+  updateLensInputSchema,
   createNodeInputSchema,
   createNodeKindInputSchema,
   createWorkflowInputSchema,
@@ -63,6 +67,8 @@ import {
   type Proposal,
   type Session,
   type FacetVocabularyEntry,
+  type Lens,
+  type LensEvaluation,
   type Node,
   type ResolvedFacet,
   type NodeKind,
@@ -141,6 +147,17 @@ import {
   type CreatedEdge,
   type ListEdgesOptions,
 } from './edges.js';
+import {
+  archiveLens,
+  createLens,
+  evaluateLens,
+  getLens,
+  listLenses,
+  updateLens,
+  type CreatedLens,
+  type LensTarget,
+  type UpdatedLens,
+} from './lenses.js';
 import { patchNode, type PatchedNode } from './patch.js';
 import {
   addFacetValues,
@@ -432,6 +449,59 @@ export class LatticeService {
 
   async listEdges(actor: Actor, ref: NodeRef, options?: ListEdgesOptions): Promise<Edge[]> {
     return listEdges(await this.context(actor), nodeRefSchema.parse(ref), options);
+  }
+
+  // -------------------------------------------------------------------------
+  // Lenses (§4)
+  // -------------------------------------------------------------------------
+  //
+  // A lens IS a node, so most of what a client wants to do to one is already a node method:
+  // renaming it is `renameNode`, moving it is `moveNode`, editing its title or objective is
+  // `patchNode`, and talking about it is `postMessage` on its channel. What is here is the four
+  // things that are about the *query*, plus the evaluation.
+  //
+  // There is deliberately no `deleteLens`. `archiveLens` goes straight to `archiveNode`, gate
+  // and undo included; a second removal path with its own rules is exactly the drift the node
+  // operations exist to prevent.
+
+  async createLens(actor: Actor, input: unknown): Promise<CreatedLens> {
+    const parsed = createLensInputSchema.parse(input);
+    return this.transaction(actor, (ctx) => createLens(ctx, parsed));
+  }
+
+  async updateLens(actor: Actor, ref: NodeRef, input: unknown): Promise<UpdatedLens> {
+    const parsedRef = nodeRefSchema.parse(ref);
+    const parsed = updateLensInputSchema.parse(input);
+    return this.transaction(actor, (ctx) => updateLens(ctx, parsedRef, parsed));
+  }
+
+  /** Archive a lens. The node archive path, so an agent gets a proposal exactly as elsewhere. */
+  async archiveLens(actor: Actor, ref: NodeRef): Promise<ArchivedNodes> {
+    const parsedRef = nodeRefSchema.parse(ref);
+    return this.transaction(actor, (ctx) => archiveLens(ctx, parsedRef));
+  }
+
+  async getLens(actor: Actor, ref: NodeRef): Promise<Lens> {
+    return getLens(await this.context(actor), nodeRefSchema.parse(ref));
+  }
+
+  async listLenses(actor: Actor, query?: unknown): Promise<Lens[]> {
+    const parsed = listLensesQuerySchema.parse(query ?? {});
+    return listLenses(await this.context(actor), parsed);
+  }
+
+  /**
+   * Run a lens: matching nodes with their state, cross-discipline rollups, and groups.
+   *
+   * Takes a saved lens or an inline query, because `lens_eval` over MCP accepts both and an
+   * agent that has to save a lens before it can ask a question would save a lot of lenses. The
+   * two go through identical machinery — expansion, the lens-exclusion rule, the planner, the
+   * same three queries — so an inline query is a lens that was never written down rather than a
+   * second evaluator.
+   */
+  async evaluateLens(actor: Actor, target: LensTarget, query?: unknown): Promise<LensEvaluation> {
+    const parsed = evaluateLensQuerySchema.parse(query ?? {});
+    return evaluateLens(await this.context(actor), target, parsed);
   }
 
   // -------------------------------------------------------------------------

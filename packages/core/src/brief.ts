@@ -66,6 +66,27 @@ export interface BriefEdgeRef extends BriefNodeRef {
   note: string | null;
 }
 
+/**
+ * A non-`blocks` edge, with its kind and direction.
+ *
+ * `relatedCounts` below has always said "two `relates-to`, one `implements`" and has never said
+ * *what*. A count is enough to know the graph is not empty and is useless for rendering it, so
+ * every client that wanted to draw the links made a second request per node — which is the exact
+ * round trip this brief exists to remove.
+ *
+ * The rows were already being fetched: `blocks` and everything else come back from one query over
+ * `edge`, and the non-`blocks` half was being counted and thrown away. Keeping it costs nothing
+ * and it is what lets a lens result row or a node page render its dependencies inline.
+ *
+ * `direction` is from THIS node's point of view — `out` means this node is the edge's source —
+ * because `implements` and `derived-from` read backwards otherwise, and `src`/`dst` mean nothing
+ * to a reader who is looking at one end.
+ */
+export interface BriefRelatedEdge extends BriefEdgeRef {
+  kind: string;
+  direction: 'in' | 'out';
+}
+
 export interface BriefEvent {
   seq: bigint;
   at: Date;
@@ -129,8 +150,16 @@ export interface NodeBrief {
   resolvedBlockers: number;
   /** Outgoing `blocks` edges: what this node is holding up. */
   blocking: BriefEdgeRef[];
-  /** Non-`blocks` edges, counted by kind. The graph is legible without listing every link. */
+  /** Non-`blocks` edges, counted by kind. The whole truth, however many there are. */
   relatedCounts: Record<string, number>;
+  /**
+   * The same edges, listed, capped at `RELATED_LIMIT`.
+   *
+   * `relatedCounts` stays authoritative — this is the renderable prefix of it, so a node with
+   * forty `references` reports forty and names the first twenty-five. Splitting the two is what
+   * keeps the brief cheap while still being enough to draw.
+   */
+  related: BriefRelatedEdge[];
   /**
    * Pinned Decisions on this node's channel, most recently decided first, capped by
    * `decisionLimit`. Superseded and deleted ones are excluded: the question a brief answers is
@@ -172,6 +201,16 @@ const DEFAULT_DECISION_LIMIT = 5;
 
 /** The excerpt cap, matched to the one every message event carries. */
 const DECISION_EXCERPT_LENGTH = 280;
+
+/**
+ * How many non-`blocks` edges the brief names.
+ *
+ * Not an option, unlike the three limits above, because there is no reading of this list where
+ * twenty-five is the wrong number: fewer and a normal node's links are truncated, more and the
+ * brief stops being a glance. `relatedCounts` carries the total, so the cap never makes the
+ * summary lie.
+ */
+const RELATED_LIMIT = 25;
 
 /** Blocked before active before open before done before dropped — worst news first. */
 const NOTABLE_ORDER: Record<StateCategory, number> = {
@@ -405,12 +444,26 @@ export async function getNodeBrief(
 
   const blockers: BriefEdgeRef[] = [];
   const blocking: BriefEdgeRef[] = [];
+  const related: BriefRelatedEdge[] = [];
   const relatedCounts: Record<string, number> = {};
   let resolvedBlockers = 0;
 
   for (const row of edgeRows.rows) {
     if (row.kind !== 'blocks') {
       relatedCounts[row.kind] = (relatedCounts[row.kind] ?? 0) + 1;
+      if (related.length < RELATED_LIMIT) {
+        related.push({
+          edgeId: row.edge_id,
+          kind: row.kind,
+          direction: row.direction,
+          id: row.other_id,
+          path: row.other_path,
+          title: row.other_title,
+          state: row.other_state,
+          category: isStateCategory(row.other_category) ? row.other_category : 'open',
+          note: row.note,
+        });
+      }
       continue;
     }
     const category = isStateCategory(row.other_category) ? row.other_category : 'open';
@@ -541,6 +594,7 @@ export async function getNodeBrief(
     resolvedBlockers,
     blocking,
     relatedCounts,
+    related,
     decisions,
     activity: {
       events7d: Number(activityCounts?.events_7d ?? 0),
