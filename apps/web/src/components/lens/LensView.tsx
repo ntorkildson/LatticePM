@@ -11,6 +11,7 @@ import {
   type LensGroup,
   type LensRow,
   type Node,
+  type UpdateLensInput,
 } from '@lattice/schema';
 import { parseQuery } from '@lattice/search';
 import { useFacetVocabulary, useLens, useLensEvaluation } from '../../api/queries.js';
@@ -150,20 +151,24 @@ function LensEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchIndex, parsed.query, dirty, draft, corpusVersion]);
 
-  const save = (): void => {
-    const next = draft.trim();
-    if (next === '' || next === lens.query) return;
+  /**
+   * All three edits go through one call, because all three are the same PATCH.
+   *
+   * A rejected edit has to say so out loud: the optimistic write in `useUpdateLens` has already
+   * rolled the field back by the time this runs, so without the toast the control would silently
+   * snap to its old value and read as a UI bug rather than as a refusal.
+   */
+  const patch = (input: UpdateLensInput): void => {
     update.mutate(
-      { ref: lens.node.id, input: { query: next } },
+      { ref: lens.node.id, input },
       { onError: (error) => toasts.push({ tone: 'error', message: describeError(error) }) },
     );
   };
 
-  const setGroupBy = (expression: string): void => {
-    update.mutate(
-      { ref: lens.node.id, input: { groupBy: expression === '' ? null : expression } },
-      { onError: (error) => toasts.push({ tone: 'error', message: describeError(error) }) },
-    );
+  const save = (): void => {
+    const next = draft.trim();
+    if (next === '' || next === lens.query) return;
+    patch({ query: next });
   };
 
   return (
@@ -213,7 +218,7 @@ function LensEditor({
         <GroupByPicker
           value={lens.groupBy === null ? '' : formatLensGroupBy(lens.groupBy)}
           facetKeys={(vocabulary.data ?? []).map((entry) => entry.key)}
-          onChange={setGroupBy}
+          onChange={(expression) => patch({ groupBy: expression === '' ? null : expression })}
         />
 
         <label className="flex items-center gap-1.5">
@@ -221,14 +226,7 @@ function LensEditor({
             type="checkbox"
             data-testid="lens-pinned"
             checked={lens.pinned}
-            onChange={() =>
-              update.mutate(
-                { ref: lens.node.id, input: { pinned: !lens.pinned } },
-                {
-                  onError: (error) => toasts.push({ tone: 'error', message: describeError(error) }),
-                },
-              )
-            }
+            onChange={() => patch({ pinned: !lens.pinned })}
           />
           pinned
         </label>

@@ -202,9 +202,16 @@ interface LensRowRecord {
   pinned: boolean;
 }
 
-function toLens(nodeRow: NodeRow, lensRow: LensRowRecord): Lens {
+/**
+ * Takes the domain `Node`, not the row.
+ *
+ * `resolveNodeRef` already ran `rowToNode` on the row it read, so every caller here has one in
+ * hand; asking for a `NodeRow` instead would mean a second SELECT of a row this transaction has
+ * just read, purely to hand it back to the same mapper.
+ */
+function toLens(lensNode: Node, lensRow: LensRowRecord): Lens {
   return {
-    node: rowToNode(nodeRow),
+    node: lensNode,
     query: lensRow.query,
     groupBy: lensRow.groupBy === null ? null : parseLensGroupBy(lensRow.groupBy),
     pinned: lensRow.pinned,
@@ -236,7 +243,7 @@ async function resolveLens(
 export async function getLens(ctx: OperationContext, ref: NodeRef): Promise<Lens> {
   const { node: lensNode, row } = await resolveLens(ctx, ref);
   authorize(ctx, 'read', lensNode);
-  return toLens(await requireNodeRow(ctx.exec, lensNode.id), row);
+  return toLens(lensNode, row);
 }
 
 async function requireNodeRow(exec: Executor, id: string): Promise<NodeRow> {
@@ -266,7 +273,7 @@ export async function listLenses(ctx: OperationContext, query: ListLensesQuery):
     .where(conditions.length === 0 ? sql`true` : sql.join(conditions, sql` AND `))
     .orderBy(asc(node.path));
 
-  return rows.map((row) => toLens(row.node, row.lens));
+  return rows.map((row) => toLens(rowToNode(row.node), row.lens));
 }
 
 // ---------------------------------------------------------------------------
@@ -706,7 +713,7 @@ export async function evaluateLens(
   if ('lens' in target) {
     const { node: lensNode, row } = await resolveLens(ctx, target.lens);
     authorize(ctx, 'read', lensNode);
-    saved = toLens(await requireNodeRow(ctx.exec, lensNode.id), row);
+    saved = toLens(lensNode, row);
     source = storedQuery(row);
     groupBy = saved.groupBy;
   } else {

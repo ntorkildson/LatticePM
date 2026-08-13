@@ -12,6 +12,7 @@ import type { NodeRef } from '@lattice/schema';
 import type { DecidedProposal, MoveResult, SubtreeEntry } from '@lattice/sdk';
 import { newIdempotencyKey } from '../lib/idempotency.js';
 import { useLattice } from '../state/lattice.js';
+import { queryKeys } from './keys.js';
 import {
   bumpChildCount,
   insertCachedChild,
@@ -338,7 +339,7 @@ export function useUpdateLens(): UseMutationResult<
         idempotencyKey: vars.idempotencyKey ?? newIdempotencyKey('lens-update'),
       }),
     onMutate: (vars) => {
-      const key = ['lens', vars.ref];
+      const key = queryKeys.lens(vars.ref);
       const previous = queryClient.getQueryData<Lens>(key);
       if (previous !== undefined) {
         queryClient.setQueryData<Lens>(key, {
@@ -351,7 +352,7 @@ export function useUpdateLens(): UseMutationResult<
     },
     onError: (_error, vars, context) => {
       if (context?.previous !== undefined) {
-        queryClient.setQueryData<Lens>(['lens', vars.ref], context.previous);
+        queryClient.setQueryData<Lens>(queryKeys.lens(vars.ref), context.previous);
       }
     },
   });

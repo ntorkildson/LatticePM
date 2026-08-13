@@ -5,9 +5,15 @@ import type { ParseError } from '@lattice/search';
  * Presenting a query back to the person typing it.
  *
  * Three jobs, all pure so they can be tested without a DOM: split the source into the runs that
- * do and do not carry a diagnostic, so the bad token can be underlined in place; turn the
- * clauses a provider could not evaluate into a sentence a human can act on; and notice the one
- * filter that parses perfectly and still cannot work yet.
+ * do and do not carry a diagnostic, so the bad token can be underlined in place; turn the clauses
+ * a provider could not evaluate into a sentence a human can act on, in two registers — the
+ * palette's and a lens's; and read out of the AST an intent that is a query *option* rather than
+ * a clause, which today is `is:archived`.
+ *
+ * There used to be a fourth: a standing notice that `facet:` matched authored facets only,
+ * because inheritance was not built. It is gone rather than reworded — migration 0007 made
+ * inheritance real, and a warning telling somebody to stop using a filter that works is worse
+ * than no warning at all.
  */
 
 export interface QuerySegment {
