@@ -408,6 +408,46 @@ not.
 previous arrangement, where one read `node_facet` and the other read `facets_resolved`, is the
 mistake this whole document is about.
 
+### `lens:` resolves at evaluation, and a lens reports what it could not apply (M4)
+
+Two decisions in the lens work were close enough to go either way, so both are written down.
+
+**The parser stays pure.** `lens:Lens.UI` compiles to a `field: 'lens'` term carrying the reference
+verbatim; `evaluateLens` in `packages/core` splices in the referenced lens's compiled AST at
+evaluation time. Resolving at parse time was the obvious alternative and it fails twice: it makes
+`parseQuery` — which runs on every keystroke in a browser, against an in-memory index with no
+connection to anything — asynchronous and fallible for I/O reasons, and it freezes a snapshot of
+the referenced lens into `lens.compiled`, so editing "UI" would stop changing "UI, blocked". A
+reference exists precisely to avoid that staleness. Neither the SQL planner nor the client-side
+matcher may guess at an unexpanded term: the planner returns it as a residual and the local
+provider declares it in `unsupported`, because a term that quietly matched everything would widen
+the query and a wider answer looks exactly like a correct one. Cycles are caught by node identity
+against the expansion stack and raise `CycleError` naming the whole loop in path order; depth is
+bounded separately at eight for a chain that is deep without being circular.
+
+**Unpushable clauses are reported, not post-filtered.** `PgMessageProvider` fetches candidates and
+re-checks the residual in JavaScript, which is right for a result list a UI can annotate. A lens
+does something a search result does not: it counts. The rows are one page and the rollups are
+aggregates over the whole match set, so post-filtering the page in JavaScript would leave nine rows
+under a heading that said twelve — a summary that lies, which is the one thing a summary must not
+do. So `evaluateLens` reports the clause in `unsupported` and applies neither it nor a guess, and
+the rows, the rollup, and the groups all describe exactly one set. In practice the only clause this
+reaches is `regex`, for the reason the planner has always given: Postgres regular expressions are
+POSIX and this language's are JavaScript's.
+
+**Results exclude lenses unless the query says `kind:lens`.** A lens listing other lenses as work
+is the same category error as a folder appearing inside its own search results. The check runs on
+the EXPANDED query, so a lens deliberately built over other lenses stays one when somebody
+references it.
+
+**Read is not filtered per row, and the reason is in `packages/core/src/lenses.ts` beside the code
+that does not do it.** Read is unrestricted in this system by design — `GRANTABLE_ACTIONS` has no
+`read` entry and `scopedAuthorizer`'s first rule never attenuates one — so a per-row filter would
+be dead code pretending to be a security boundary, and worse, it would disagree with the three SQL
+aggregates beside it. The seam is a named predicate applied identically to the page, the rollup,
+and the group aggregate; it returns `TRUE`, and if read ever becomes restrictable that is the one
+place all three change together.
+
 ## Things left undone, deliberately
 
 ### In the MCP layer
