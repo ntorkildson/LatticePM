@@ -96,6 +96,76 @@ describe('node.path', () => {
   });
 });
 
+/**
+ * The triggers that make `facets_resolved` a derived column rather than a hopeful one (0007).
+ *
+ * Asserted against `pg_trigger` rather than through behaviour, because behaviour is covered next
+ * door in facets.test.ts and what is worth pinning *here* is the physical shape: a statement-level
+ * trigger silently downgraded to row-level, or one that lost its transition table, would still
+ * produce right answers on a three-node fixture and turn a subtree move quadratic in production.
+ */
+describe('facet resolution is maintained by the database', () => {
+  async function trigger(
+    name: string,
+  ): Promise<{ level: string; timing: string; events: string[] } | undefined> {
+    const result = await h.db.execute<{
+      level: string;
+      timing: string;
+      events: string;
+    }>(sql`
+      SELECT CASE WHEN (t.tgtype & 1) = 1 THEN 'row' ELSE 'statement' END  AS level,
+             CASE WHEN (t.tgtype & 2) = 2 THEN 'before' ELSE 'after' END   AS timing,
+             concat_ws(',',
+               CASE WHEN (t.tgtype & 4)  > 0 THEN 'insert' END,
+               CASE WHEN (t.tgtype & 8)  > 0 THEN 'delete' END,
+               CASE WHEN (t.tgtype & 16) > 0 THEN 'update' END)            AS events
+        FROM pg_trigger t
+       WHERE t.tgname = ${name} AND NOT t.tgisinternal
+    `);
+    const row = result.rows[0];
+    return row === undefined
+      ? undefined
+      : { level: row.level, timing: row.timing, events: row.events.split(',') };
+  }
+
+  it('resolves a new node before the row is written, not after', async () => {
+    // BEFORE INSERT: a node that is briefly missing its inherited facets is a node a query
+    // briefly fails to return.
+    expect(await trigger('node_facets_on_insert')).toEqual({
+      level: 'row',
+      timing: 'before',
+      events: ['insert'],
+    });
+  });
+
+  it('handles a subtree move once per statement, not once per descendant', async () => {
+    // Statement-level is the difference between a move costing one sweep and costing one sweep
+    // per moved node. See 0007 F3.
+    expect(await trigger('node_facets_on_move')).toEqual({
+      level: 'statement',
+      timing: 'after',
+      events: ['update'],
+    });
+  });
+
+  it('watches every way a node_facet row can change', async () => {
+    for (const [name, event] of [
+      ['node_facet_resolve_on_insert', 'insert'],
+      ['node_facet_resolve_on_update', 'update'],
+      ['node_facet_resolve_on_delete', 'delete'],
+    ] as const) {
+      expect(await trigger(name), name).toEqual({
+        level: 'statement',
+        timing: 'after',
+        events: [event],
+      });
+    }
+    // Three triggers rather than one, because Postgres allows OLD TABLE only on DELETE/UPDATE and
+    // NEW TABLE only on INSERT/UPDATE — a combined trigger cannot name both.
+    expect(await trigger('facet_key_resolve_on_inheritable')).toMatchObject({ level: 'row' });
+  });
+});
+
 describe('indexes the doc calls for by name', () => {
   it('has a GIN index on facets_resolved for containment queries', async () => {
     const definition = await indexDefinition('node_facets_gin');

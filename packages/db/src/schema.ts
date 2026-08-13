@@ -146,6 +146,19 @@ export const node = pgTable(
      */
     pmId: uuid('pm_id').references(() => principal.id),
     sortKey: text('sort_key').notNull(),
+    /**
+     * The node's *effective* facets: inherited from the parent, plus its own, minus its own
+     * negations. Live as of 0007 (§12); `{}` on every row before that.
+     *
+     * **Read this; never write it.** It is maintained entirely by triggers — on node insert, on a
+     * subtree move, on any change to `node_facet`, and on a flip of `facet_key.inheritable` — so
+     * that every writer of this graph gets the same answer whether it arrived through the service,
+     * through MCP, or through a psql session during an incident. An UPDATE that sets this column
+     * is overwritten the next time anything touches the node. See 0007_facet_inheritance.sql, F1.
+     *
+     * The shape is `{ key: [sorted, distinct, values] }`, which is what the `node_facets_gin`
+     * (jsonb_ops) index answers both `@>` and `?` over.
+     */
     facetsResolved: jsonb('facets_resolved')
       .notNull()
       .default(sql`'{}'::jsonb`)
@@ -183,6 +196,13 @@ export const facetKey = pgTable('facet_key', {
   key: text('key').primaryKey(),
   valueType: text('value_type').notNull().default('enum'),
   multi: boolean('multi').notNull().default(true),
+  /**
+   * Whether a value of this key flows from a node to its descendants (0007).
+   *
+   * It governs propagation only. A node's own facets are in its own resolved set whatever this
+   * says — a non-inheritable key tags exactly the node somebody tagged. Flipping it re-resolves
+   * the whole forest by trigger, which is why it is an administrative edit rather than a hot one.
+   */
   inheritable: boolean('inheritable').notNull().default(true),
   description: text('description'),
 });
@@ -207,6 +227,13 @@ export const nodeFacet = pgTable(
       .references(() => node.id, { onDelete: 'cascade' }),
     key: text('key').notNull(),
     value: text('value').notNull(),
+    /**
+     * An explicit "this node, and everything under it, does not carry the value my ancestor set".
+     *
+     * Live as of 0007. Negation is total because inheritance chains through `facets_resolved`
+     * rather than through authored rows: removing the value here removes it from every
+     * descendant's inherited set too, until one of them authors it again.
+     */
     negated: boolean('negated').notNull().default(false),
     setBy: uuid('set_by').references(() => principal.id),
     setAt: timestamp('set_at', { withTimezone: true }).notNull().defaultNow(),

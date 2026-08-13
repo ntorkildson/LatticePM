@@ -3,10 +3,11 @@
 Lattice is hierarchical task management for a small game studio: one tree of work in one Postgres
 database, where every unit of work is also a place you can talk in. The API is the product — the
 web client, the MCP server for agents, and every future integration are clients of the same
-service layer, so an agent cannot do anything a person cannot. This repository is Milestones 1 and
-2: the schema, the domain service, the HTTP and WebSocket API, the search module, the typed SDK,
-the web client, and the MCP server — plus real accounts, a permission policy with teeth, and a
-working conversation on every node.
+service layer, so an agent cannot do anything a person cannot. This repository is Milestones 1
+through 4: the schema, the domain service, the HTTP and WebSocket API, the search module, the
+typed SDK, the web client, and the MCP server — plus real accounts, a permission policy with
+teeth, a working conversation on every node, agents that hold attenuated credentials and ask
+before doing anything irreversible, and cross-cutting views over the whole tree.
 
 The bet is that three questions get three mechanisms and no mechanism answers two:
 
@@ -19,9 +20,17 @@ you have to physically move work into. Decompose them and a sprint is a `milesto
 saved query, a board is a saved query with a `group_by`, and an epic is just a node with children.
 None of those need a schema change, which matters when the container will be wrong within a month.
 
+That is now a claim the code has to answer for rather than an argument. A facet set on a node
+applies to everything beneath it, so "all UI work" is a tag on three places rather than a fourth
+branch; a saved query is a **lens**, which is a real node with a path and a channel, so the
+cross-cutting concern has somewhere to be discussed; and `group_by` is a dropdown on it. No
+schema changed to get any of that.
+
 What each milestone does and does not deliver, criterion by criterion, is in
-[`docs/milestone-1.md`](docs/milestone-1.md) and
-[`docs/milestone-2.md`](docs/milestone-2.md).
+[`docs/milestone-1.md`](docs/milestone-1.md),
+[`docs/milestone-2.md`](docs/milestone-2.md),
+[`docs/milestone-3.md`](docs/milestone-3.md), and
+[`docs/milestone-4.md`](docs/milestone-4.md).
 
 Setting this up locally: the quickstart below is the short path. For a longer walkthrough —
 verified command by command from a fresh clone, with the version pins, the Postgres alternatives,
@@ -163,7 +172,7 @@ continuously rather than assumed.
 
 ```bash
 export TEST_DATABASE_URL=postgres://lattice:lattice@127.0.0.1:5433/lattice_test
-pnpm test              # 904 tests: vcs, search, core, server, mcp, web
+pnpm test              # 1,192 tests: vcs, search, core, server, mcp, web
 ```
 
 One variable configures the whole workspace. Each suite substitutes its own database name into it
@@ -176,11 +185,11 @@ The end-to-end suite is separate, because it needs a browser:
 ```bash
 pnpm --filter @lattice/web exec playwright install chromium    # once
 export WEB_E2E_DATABASE_URL=postgres://lattice:lattice@127.0.0.1:5433/lattice_web_e2e
-pnpm --filter @lattice/web e2e                                 # 10 tests
+pnpm --filter @lattice/web e2e                                 # 25 tests
 ```
 
 It starts its own API on port 4010 and serves a production build on 4173, both torn down with it.
-The ten specs are the Milestone 1 and Milestone 2 acceptance criteria driven through a real
+The twenty-five specs are the Milestone 1 through 4 acceptance criteria driven through a real
 Chromium — including first-run registration and sign-in, so the suite exercises the real door
 rather than running with authentication off — plus the screenshots in `docs/screenshots/`, which
 that run regenerates, so expect them in `git status` afterwards.
@@ -220,6 +229,8 @@ lattice/
     ├── design-v1.md      # The original v1 design doc, with a note on what changed since
     ├── milestone-1.md    # What M1 delivers, what it does not, and the rough edges
     ├── milestone-2.md    # The same, for M2: accounts, permissions, and chat
+    ├── milestone-3.md    # The same, for M3: scoped tokens, owner/PM, the proposal gate
+    ├── milestone-4.md    # The same, for M4: facet inheritance and lenses
     ├── decisions.md      # Every divergence from the v1 design doc, and why
     ├── api.md            # The API and SDK layers' divergences; a client contract
     ├── taxonomy.md       # How to decide between a level and a facet
@@ -262,8 +273,21 @@ references `id`; only humans and URLs reference `path`. So a move is one `UPDATE
 a link. Old paths keep working forever through `path_alias`.
 
 Every node owns exactly one **channel**, created in the same transaction, with `channel.id =
-node.id`. There is nothing to keep in sync and no such thing as an orphan channel. (Chat itself is
-a later milestone; the table and the invariant exist now so they never have to be retrofitted.)
+node.id`. There is nothing to keep in sync and no such thing as an orphan channel.
+
+**Facets flow down the tree.** A facet set on `Game.Inventory.UI` applies to `IconSet` and
+`GridLayout` without re-tagging them, and a node that genuinely does not carry it negates it
+explicitly rather than the tag being quietly absent — which takes the whole subtree with it.
+Resolution is a database trigger, not application code, so the effective set is one indexed column
+that `facet:` search, the browser's index, and the facet panel all read. They cannot disagree
+about what a facet means.
+
+**A lens is a saved query that is a node.** `lens.id = node.id`, so it has a path, a channel, an
+inbox, and a place in the tree, and "all UI work" gets a conversation instead of being a filtered
+list with no comment box. Its page leads with counts by state category over the whole match set —
+because a cross-cutting view is opened to find out how much and how stuck — and `group_by` turns
+the same answer into headings. `lens:Lens.UI` is a term in the query language, expanded when it
+runs, so a lens built on another lens keeps following it.
 
 **Your taxonomy is yours.** Lattice ships no roots and seeds no tree. Multiple roots are normal,
 depth is not capped, and no code anywhere assumes a particular branch exists. See
@@ -276,11 +300,15 @@ exactly one of five fixed **categories** — `open`, `active`, `blocked`, `done`
 is what makes `is:live` and subtree progress meaningful across disciplines. See
 [`docs/workflows.md`](docs/workflows.md).
 
-**Permissions are deliberately thin.** Everyone authenticated can read everything, and in M1 write
-everything. All of that logic lives in exactly one function, `authorize()` in
-`packages/core/src/authorize.ts`, and nothing else in the codebase is allowed to decide. The job
-of that system, when it grows teeth, is to stop an agent from reorganising the art pipeline when
-it was asked to fix an inventory bug — not to stop a colleague from reading a design doc.
+**Permissions are deliberately thin.** Everyone authenticated reads everything, everywhere, and
+that is not a gap to be closed — read is unrestricted by design, so nothing anywhere makes what you
+can see depend on which credential you presented. Writes are the part with teeth: three roles, a
+contractor's changes confined to subtrees granted to them, a token that can be narrowed to reach
+less than its holder does, and six destructive operations that become a proposal when an agent asks
+for them and wait for a human. All of that logic lives in exactly one function, `authorize()` in
+`packages/core/src/authorize.ts`, and nothing else in the codebase is allowed to decide. The job it
+was built for is stopping an agent from reorganising the art pipeline when it was asked to fix an
+inventory bug — not stopping a colleague from reading a design doc.
 
 ## Design doc
 

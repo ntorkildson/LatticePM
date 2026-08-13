@@ -40,7 +40,11 @@ export interface NodeFixture {
   kind?: string;
   workflow?: string;
   state?: string;
-  /** Written to `node_facet`, the table the provider reads — not to `facets_resolved`. */
+  /**
+   * Written to `node_facet` — the authored rows — and never to `facets_resolved`, which is
+   * derived by trigger. Writing the resolved column directly is what let a whole milestone pass
+   * with a provider projecting an always-empty value and not one test noticing.
+   */
   facets?: Record<string, string[]>;
   assignee?: string | null;
   /** `node.pm_id` (0006). Owner and PM are independent columns and both take any principal. */
@@ -96,10 +100,13 @@ export async function createNode(pool: pg.Pool, fixture: NodeFixture): Promise<s
       `could not create ${fixture.path}: no state '${state}' in workflow '${workflow}'`,
     );
   }
-  // Facets are rows in `node_facet`, which is where a real tag lands and where both the corpus
-  // and this provider read them from. `facets_resolved` is left at its default `{}`: writing
-  // fixtures into that column is what let the provider's projection read an always-empty value
-  // for a whole milestone without a single test noticing.
+  // Facets are rows in `node_facet`, which is where a real tag lands. `facets_resolved` — what
+  // the provider actually reads — follows from them by trigger (migration 0007), so this fixture
+  // exercises the same path production does: assert the row, let the database resolve.
+  //
+  // Order matters here in a way it did not before: the node is inserted first, so it is born with
+  // whatever its parent hands down, and these rows then re-resolve its subtree.
+  //
   // The vocabulary is registry-controlled (§8.3) and nothing is seeded by migration, so the key
   // and value have to exist before a node can carry them — `node_facet` has a composite foreign
   // key into `facet_value`. Registering here keeps the fixture a single call.

@@ -6,6 +6,7 @@ import { describeError } from '../../lib/errors.js';
 import { nodeHref, pathCrumbs, useNavigate, type NodeView } from '../../lib/router.js';
 import { useToasts } from '../toast.js';
 import { ChannelPanel } from '../channel/ChannelPanel.js';
+import { LensView } from '../lens/LensView.js';
 import { StateBadge, useWorkflowIndex } from '../state.js';
 import { EdgePanel } from './EdgePanel.js';
 import { EventLog } from './EventLog.js';
@@ -27,6 +28,15 @@ import { ProposalPanel } from './ProposalPanel.js';
  * across the top, what is being said about it below, and the panels that annotate it down the
  * right. The details block scrolls on its own so a long objective cannot squeeze the
  * conversation out of the pane.
+ *
+ * **A lens is one of these pages, not another one.** `kind: 'lens'` gets the same header — the
+ * same title, the same breadcrumb, the same state, the same id — and a different body, because a
+ * lens IS a node and giving it a page of its own would mean two places that both have to know
+ * how a node is renamed. What differs is which face shows first: `view` arrives UNDEFINED when
+ * the hash names none, and the default is resolved here rather than in the router because only
+ * here is the node's kind known. A lens opens on its results; everything else opens on its
+ * conversation. A message deep link overrides both, since somebody following `#/n/x/m/<id>` is
+ * being sent to a sentence.
  */
 export function NodePage({
   nodeRef,
@@ -34,7 +44,8 @@ export function NodePage({
   highlightMessageId,
 }: {
   nodeRef: string;
-  view: NodeView;
+  /** Absent means "the default face of this node", which depends on its kind. */
+  view: NodeView | undefined;
   highlightMessageId: string | null;
 }): React.JSX.Element {
   const navigate = useNavigate();
@@ -72,6 +83,8 @@ export function NodePage({
   if (node === undefined) return <div className="p-6 text-ink-dim">Nothing here.</div>;
 
   const workflow = workflows.byId.get(node.workflowId);
+  const isLens = node.kind === 'lens';
+  const face: NodeView = view ?? (isLens && highlightMessageId === null ? 'lens' : 'channel');
 
   const apply = (patchBody: Parameters<typeof patch.mutate>[0]['patch']): void => {
     patch.mutate(
@@ -120,50 +133,131 @@ export function NodePage({
             <code className="text-[11px] text-ink-faint">{node.id}</code>
           </Field>
         </div>
+
+        {/*
+          Only on a lens, and only two entries: the question and the conversation about it. It is
+          not a tab strip bolted onto every node — the three channel views already have one inside
+          the channel, where they belong — it is the one switch a lens needs, because a lens is
+          the only kind whose default face is not its channel.
+        */}
+        {isLens && <LensFaceSwitch node={node} face={face} />}
       </header>
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-6 overflow-hidden p-6 lg:grid-cols-[minmax(0,1fr)_320px]">
-        <div className="flex min-h-0 min-w-0 flex-col gap-4">
-          {/*
+      {face === 'lens' ? (
+        /*
+          The proposal panel is drawn above the results too, not only on the conversation face.
+
+          An agent's `DELETE /lenses/:ref` is gated and becomes a proposal on the lens node — and a
+          lens OPENS on its results, so leaving the panel on the other face meant the one thing
+          waiting on the reader was on the one page they had no reason to open. The wrapper is
+          `empty:hidden` rather than conditional, because `ProposalPanel` already returns null when
+          nothing is pending: without it an empty div would cost every lens a strip of padding to
+          say nothing, and with it the ordinary case renders exactly what it rendered before.
+        */
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div className="shrink-0 px-6 pt-4 empty:hidden">
+            <ProposalPanel node={node} />
+          </div>
+          <LensView node={node} />
+        </div>
+      ) : (
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-6 overflow-hidden p-6 lg:grid-cols-[minmax(0,1fr)_320px]">
+          <div className="flex min-h-0 min-w-0 flex-col gap-4">
+            {/*
             Above the record and above the conversation, because it is the one thing on this page
             that is waiting on the reader. It renders nothing at all when nothing is pending, so
             the ordinary node page is unchanged.
           */}
-          <ProposalPanel node={node} />
+            <ProposalPanel node={node} />
 
-          <div className="flex max-h-[38%] shrink-0 flex-col gap-4 overflow-auto pr-1">
-            <section>
-              <SectionTitle>Objective</SectionTitle>
-              <EditableText
-                key={`${node.id}-objective`}
-                value={node.objective ?? ''}
-                placeholder="What does done look like?"
-                onCommit={(objective) => apply({ objective: objective === '' ? null : objective })}
-              />
-            </section>
+            <div className="flex max-h-[38%] shrink-0 flex-col gap-4 overflow-auto pr-1">
+              <section>
+                <SectionTitle>Objective</SectionTitle>
+                <EditableText
+                  key={`${node.id}-objective`}
+                  value={node.objective ?? ''}
+                  placeholder="What does done look like?"
+                  onCommit={(objective) =>
+                    apply({ objective: objective === '' ? null : objective })
+                  }
+                />
+              </section>
 
-            <section>
-              <SectionTitle>Notes</SectionTitle>
-              <EditableText
-                key={`${node.id}-body`}
-                value={node.body ?? ''}
-                placeholder="Anything longer."
-                rows={4}
-                onCommit={(body) => apply({ body: body === '' ? null : body })}
-              />
-            </section>
+              <section>
+                <SectionTitle>Notes</SectionTitle>
+                <EditableText
+                  key={`${node.id}-body`}
+                  value={node.body ?? ''}
+                  placeholder="Anything longer."
+                  rows={4}
+                  onCommit={(body) => apply({ body: body === '' ? null : body })}
+                />
+              </section>
+            </div>
+
+            <ChannelPanel node={node} view={face} highlightMessageId={highlightMessageId} />
           </div>
 
-          <ChannelPanel node={node} view={view} highlightMessageId={highlightMessageId} />
+          <aside className="flex min-w-0 flex-col gap-6 overflow-auto">
+            <FacetPanel node={node} />
+            <EdgePanel node={node} />
+            <EventLogPanel node={node} />
+          </aside>
         </div>
-
-        <aside className="flex min-w-0 flex-col gap-6 overflow-auto">
-          <FacetPanel node={node} />
-          <EdgePanel node={node} />
-          <EventLogPanel node={node} />
-        </aside>
-      </div>
+      )}
     </article>
+  );
+}
+
+/**
+ * Results or conversation, for a lens.
+ *
+ * Links rather than buttons: both faces of a lens are addressable — `#/n/Lens.UI` and
+ * `#/n/Lens.UI/channel` — so this is navigation and has to behave like it. Arrow keys move
+ * between them, matching the channel's own tab strip and the tree.
+ *
+ * The conversation entry names `channel` in its href even though that is the router's default for
+ * every other kind, because for a lens it is not: an empty view means `lens` here, so the URL has
+ * to spell the other one out.
+ */
+function LensFaceSwitch({ node, face }: { node: Node; face: NodeView }): React.JSX.Element {
+  const navigate = useNavigate();
+  const entries: { key: NodeView; label: string }[] = [
+    { key: 'lens', label: 'Results' },
+    { key: 'channel', label: 'Conversation' },
+  ];
+  return (
+    <div
+      role="tablist"
+      aria-label="Lens views"
+      data-testid="lens-face-switch"
+      className="mt-3 flex items-center gap-1"
+      onKeyDown={(event) => {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+        event.preventDefault();
+        const index = entries.findIndex((entry) => entry.key === face);
+        const next = entries[(index + 1) % entries.length]!;
+        navigate(nodeHref(node.path, { view: next.key }));
+      }}
+    >
+      {entries.map((entry) => (
+        <a
+          key={entry.key}
+          role="tab"
+          aria-selected={entry.key === face}
+          tabIndex={entry.key === face ? 0 : -1}
+          data-testid={`lens-face-${entry.key}`}
+          href={nodeHref(node.path, { view: entry.key })}
+          className={`rounded px-2 py-0.5 text-[12px] ${
+            entry.key === face
+              ? 'bg-surface-3 text-ink'
+              : 'text-ink-dim hover:bg-surface-2 hover:text-ink'
+          }`}
+        >
+          {entry.label}
+        </a>
+      ))}
+    </div>
   );
 }
 

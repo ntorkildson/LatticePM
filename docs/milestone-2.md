@@ -103,7 +103,7 @@ fact. The end-to-end test promotes one through the UI and then asserts it in the
 - **Magic links.** §7.5 wanted them; a link nobody can send is a link that does not exist. There
   is no mail delivery, so an invite token is handed over out of band and the UI shows it once.
 - **Facet inheritance, lenses, plugins, real VCS integrations, the CLI.** Unchanged from M1 — see
-  [`milestone-1.md`](./milestone-1.md).
+  [`milestone-1.md`](./milestone-1.md). _(The first two arrived in M4; the rest have not.)_
 
 ## Known rough edges
 

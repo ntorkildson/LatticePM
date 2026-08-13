@@ -8,6 +8,10 @@ coverage/
 .eslintcache
 .vitest/
 
+# Agent working notes. They are scratch — half-formed milestone plans, a stale orientation
+# doc, pasted setup output — and this is a public repo. Kept on disk, out of the tree.
+.claude-scratch/
+
 # Playwright run artifacts: traces, failure screenshots, and the last-run marker.
 # The screenshots that are deliverables live in docs/screenshots and are committed.
 test-results/

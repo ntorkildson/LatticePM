@@ -8,10 +8,13 @@ import {
   createdNodeWireSchema,
   decodeEdge,
   decodeEvent,
+  decodeLens,
+  decodeLensEvaluation,
   decodeInvite,
   decodeNode,
   decodeNodeBrief,
   decodeNodeFacet,
+  decodeResolvedFacet,
   decodeApiToken,
   decodePathGrant,
   decodePrincipal,
@@ -53,6 +56,11 @@ import {
   apiTokenListWireSchema,
   decidedProposalWireSchema,
   edgeListWireSchema,
+  createdLensWireSchema,
+  lensEvaluationWireSchema,
+  lensListWireSchema,
+  lensWireSchema,
+  updatedLensWireSchema,
   inviteListWireSchema,
   issuedTokenWireSchema,
   proposalListWireSchema,
@@ -117,8 +125,12 @@ import {
   type Edge,
   type EdgeKind,
   type Event,
+  type CreateLensInput,
   type FacetVocabularyEntry,
   type Health,
+  type Lens,
+  type LensEvaluation,
+  type UpdateLensInput,
   type Node,
   type NodeBriefDecoded,
   type NodeDeltaPage,
@@ -128,6 +140,7 @@ import {
   type NodeSnapshot,
   type PatchNodeInput,
   type Principal,
+  type ResolvedFacet,
   type SearchResponse,
   type StateRollup,
   type UpdateWorkflowInput,
@@ -868,13 +881,21 @@ export class LatticeClient {
   // -------------------------------------------------------------------------
 
   readonly facets = {
-    list: async (ref: NodeRefLike): Promise<NodeFacet[]> => {
+    /**
+     * Every facet that applies to a node, each saying where it came from.
+     *
+     * Authored rows, values inherited from ancestors (with the ancestor in `source`), and this
+     * node's own negations, in one list. Filter on `origin` for the narrower questions: the
+     * effective set is `origin !== 'negated'`, and what this node itself asserts is
+     * `origin !== 'inherited'`.
+     */
+    list: async (ref: NodeRefLike): Promise<ResolvedFacet[]> => {
       const response = await this.http.request(
         'GET',
         `/nodes/${refSegment(ref)}/facets`,
         facetListWireSchema,
       );
-      return response.data.facets.map(decodeNodeFacet);
+      return response.data.facets.map(decodeResolvedFacet);
     },
 
     set: async (
@@ -977,6 +998,107 @@ export class LatticeClient {
         { query: { kind: query.kind, direction: query.direction } },
       );
       return response.data.edges.map(decodeEdge);
+    },
+  };
+
+  // -------------------------------------------------------------------------
+  // Lenses
+  // -------------------------------------------------------------------------
+
+  /**
+   * Saved queries that are nodes (§4).
+   *
+   * There is no `rename`, no `move`, and no `setTitle` here on purpose: a lens IS a node, so
+   * those are `client.nodes.rename`, `client.nodes.move`, and `client.nodes.patch`, and they
+   * already work on one. What this namespace owns is the query, the grouping, the pinned flag,
+   * and running it.
+   */
+  readonly lenses = {
+    list: async (
+      query: { pinnedOnly?: boolean; includeArchived?: boolean } = {},
+    ): Promise<Lens[]> => {
+      const response = await this.http.request('GET', '/lenses', lensListWireSchema, {
+        query: { pinnedOnly: query.pinnedOnly, includeArchived: query.includeArchived },
+      });
+      return response.data.lenses.map(decodeLens);
+    },
+
+    get: async (ref: NodeRefLike): Promise<Lens> => {
+      const response = await this.http.request('GET', `/lenses/${refSegment(ref)}`, lensWireSchema);
+      return decodeLens(response.data);
+    },
+
+    create: async (
+      input: CreateLensInput,
+      options?: RequestOptions,
+    ): Promise<{ lens: Lens; channelId: string; eventSeq: bigint }> => {
+      const response = await this.http.request('POST', '/lenses', createdLensWireSchema, {
+        body: input,
+        ...(options === undefined ? {} : { options }),
+      });
+      return {
+        lens: decodeLens(response.data.lens),
+        channelId: response.data.channelId,
+        eventSeq: BigInt(response.data.eventSeq),
+      };
+    },
+
+    update: async (
+      ref: NodeRefLike,
+      input: UpdateLensInput,
+      options?: RequestOptions,
+    ): Promise<{ lens: Lens; eventSeq: bigint }> => {
+      const response = await this.http.request(
+        'PATCH',
+        `/lenses/${refSegment(ref)}`,
+        updatedLensWireSchema,
+        { body: input, ...(options === undefined ? {} : { options }) },
+      );
+      return { lens: decodeLens(response.data.lens), eventSeq: BigInt(response.data.eventSeq) };
+    },
+
+    /** Soft archive, through the node path. Undo with `client.nodes.unarchive`. */
+    archive: async (
+      ref: NodeRefLike,
+      options?: RequestOptions,
+    ): Promise<{ node: Node; archived: number; eventSeq: bigint }> => {
+      const response = await this.http.request(
+        'DELETE',
+        `/lenses/${refSegment(ref)}`,
+        archivedNodesWireSchema,
+        options === undefined ? {} : { options },
+      );
+      return {
+        node: decodeNode(response.data.node),
+        archived: response.data.archived,
+        eventSeq: BigInt(response.data.eventSeq),
+      };
+    },
+
+    /**
+     * Run it.
+     *
+     * `rollup` and `groups` cover the whole match set; `rows` are one page of it. Check
+     * `unsupported` before presenting the result: a non-empty list means those clauses were not
+     * applied and what came back is a superset of what was asked for.
+     */
+    evaluate: async (
+      ref: NodeRefLike,
+      query: { limit?: number; cursor?: string; includeArchived?: boolean } = {},
+    ): Promise<LensEvaluation> => {
+      const response = await this.http.request(
+        'GET',
+        `/lenses/${refSegment(ref)}/evaluate`,
+        lensEvaluationWireSchema,
+        {
+          query: {
+            limit: query.limit,
+            cursor: query.cursor,
+            includeArchived: query.includeArchived,
+          },
+        },
+      );
+      return decodeLensEvaluation(response.data);
     },
   };
 

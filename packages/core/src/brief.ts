@@ -28,9 +28,28 @@ import { resolveNodeRef } from './nodes.js';
  * `getChannelDigest` — because folding an unbounded, opt-in firehose into the one call an agent
  * makes to orient is how a brief stops being cheap.
  *
- * Still deliberately absent: **inherited facets**. Facet inheritance resolution is M2's other
- * half (`decisions.md`), so `facets.direct` is the whole truth and `facets.inherited` would be a
- * guess.
+ * **`facets.resolved` is the effective set, and that is a correction.** Through most of M4 this key
+ * was `direct` — the rows authored on this node — which was right while inheritance did not exist
+ * and wrong the moment migration 0007 made `node.facets_resolved` real. An agent could find a node
+ * with `facet:discipline=art` and then read a brief for it that listed no facets at all: the
+ * one-filter-two-meanings disagreement the rest of M4 exists to end, sitting on §8.4's orienting
+ * read, which is the worst place for it. It now reads `node.facets_resolved`, the same column
+ * `facet:` matches on every other surface, so the brief cannot disagree with the search that found
+ * the node.
+ *
+ * **Two keys and not three**, which was the call to make here. The obvious alternative was to keep
+ * `direct` and add `inherited` beside it, and it is the wrong trade for this read. Somebody who
+ * cares that a value is inherited immediately wants to know *from where* — the only useful thing
+ * to do with "inherited" is go and look at where the decision was made — so a bare `inherited` key
+ * hands over the vocabulary without the answer, widening every brief and still costing the caller
+ * the second request. `GET /nodes/:ref/facets` answers the whole question in one call: one tagged
+ * list, `origin` on every entry, and the nearest authoring ancestor in `source`. So the brief
+ * reports what applies, the way it reports a state rollup rather than the states, and provenance is
+ * a route away — the same split `decisions` and `related` already make.
+ *
+ * `negated` stays, because it is not derivable from `resolved`. It is an absence this node authored
+ * on purpose, it is empty on almost every node, and it is the one thing about a node's facets that
+ * reading the effective set cannot tell you.
  *
  * Everything here is shaped, counted, or capped.
  */
@@ -64,6 +83,27 @@ export interface BriefEdgeRef extends BriefNodeRef {
   state: string;
   category: StateCategory;
   note: string | null;
+}
+
+/**
+ * A non-`blocks` edge, with its kind and direction.
+ *
+ * `relatedCounts` below has always said "two `relates-to`, one `implements`" and has never said
+ * *what*. A count is enough to know the graph is not empty and is useless for rendering it, so
+ * every client that wanted to draw the links made a second request per node — which is the exact
+ * round trip this brief exists to remove.
+ *
+ * The rows were already being fetched: `blocks` and everything else come back from one query over
+ * `edge`, and the non-`blocks` half was being counted and thrown away. Keeping it costs nothing
+ * and it is what lets a lens result row or a node page render its dependencies inline.
+ *
+ * `direction` is from THIS node's point of view — `out` means this node is the edge's source —
+ * because `implements` and `derived-from` read backwards otherwise, and `src`/`dst` mean nothing
+ * to a reader who is looking at one end.
+ */
+export interface BriefRelatedEdge extends BriefEdgeRef {
+  kind: string;
+  direction: 'in' | 'out';
 }
 
 export interface BriefEvent {
@@ -110,8 +150,13 @@ export interface NodeBrief {
   viaAlias: boolean;
   requestedPath: string | null;
   facets: {
-    /** `{ system: ['ui'] }`. Authored on this node only; inheritance is M2. */
-    direct: Record<string, string[]>;
+    /**
+     * `{ system: ['ui'] }`: every facet that applies here, inherited values included.
+     *
+     * `node.facets_resolved` verbatim — the column `facet:` matches — so this agrees with the
+     * search that found the node. Which ancestor a value came from is `GET /nodes/:ref/facets`.
+     */
+    resolved: Record<string, string[]>;
     /** Explicit "this node does not carry the value an ancestor set". Usually empty. */
     negated: Record<string, string[]>;
   };
@@ -129,8 +174,16 @@ export interface NodeBrief {
   resolvedBlockers: number;
   /** Outgoing `blocks` edges: what this node is holding up. */
   blocking: BriefEdgeRef[];
-  /** Non-`blocks` edges, counted by kind. The graph is legible without listing every link. */
+  /** Non-`blocks` edges, counted by kind. The whole truth, however many there are. */
   relatedCounts: Record<string, number>;
+  /**
+   * The same edges, listed, capped at `RELATED_LIMIT`.
+   *
+   * `relatedCounts` stays authoritative — this is the renderable prefix of it, so a node with
+   * forty `references` reports forty and names the first twenty-five. Splitting the two is what
+   * keeps the brief cheap while still being enough to draw.
+   */
+  related: BriefRelatedEdge[];
   /**
    * Pinned Decisions on this node's channel, most recently decided first, capped by
    * `decisionLimit`. Superseded and deleted ones are excluded: the question a brief answers is
@@ -172,6 +225,16 @@ const DEFAULT_DECISION_LIMIT = 5;
 
 /** The excerpt cap, matched to the one every message event carries. */
 const DECISION_EXCERPT_LENGTH = 280;
+
+/**
+ * How many non-`blocks` edges the brief names.
+ *
+ * Not an option, unlike the three limits above, because there is no reading of this list where
+ * twenty-five is the wrong number: fewer and a normal node's links are truncated, more and the
+ * brief stops being a glance. `relatedCounts` carries the total, so the cap never makes the
+ * summary lie.
+ */
+const RELATED_LIMIT = 25;
 
 /** Blocked before active before open before done before dropped — worst news first. */
 const NOTABLE_ORDER: Record<StateCategory, number> = {
@@ -284,18 +347,20 @@ export async function getNodeBrief(
   }
 
   // --- facets --------------------------------------------------------------
-  const facetRows = await exec
-    .select({ key: nodeFacet.key, value: nodeFacet.value, negated: nodeFacet.negated })
+  // The effective set is already on the row: `node.facets_resolved` is trigger-maintained by
+  // migration 0007 and its arrays are sorted and deduplicated in SQL, so it is read verbatim
+  // rather than aggregated here — exactly as `corpus.ts` and the search planner read it. Only
+  // the negations still need `node_facet`, because a negation is an authored row that resolution
+  // subtracts and therefore cannot appear in the column it subtracted from.
+  const negatedRows = await exec
+    .select({ key: nodeFacet.key, value: nodeFacet.value })
     .from(nodeFacet)
-    .where(eq(nodeFacet.nodeId, target.id))
+    .where(and(eq(nodeFacet.nodeId, target.id), eq(nodeFacet.negated, true)))
     .orderBy(asc(nodeFacet.key), asc(nodeFacet.value));
 
-  const direct: Record<string, string[]> = {};
+  const resolvedFacets: Record<string, string[]> = target.facetsResolved;
   const negated: Record<string, string[]> = {};
-  for (const row of facetRows) {
-    const bucket = row.negated ? negated : direct;
-    (bucket[row.key] ??= []).push(row.value);
-  }
+  for (const row of negatedRows) (negated[row.key] ??= []).push(row.value);
 
   // --- children ------------------------------------------------------------
   const childCategoryRows = await exec.execute<{
@@ -405,12 +470,26 @@ export async function getNodeBrief(
 
   const blockers: BriefEdgeRef[] = [];
   const blocking: BriefEdgeRef[] = [];
+  const related: BriefRelatedEdge[] = [];
   const relatedCounts: Record<string, number> = {};
   let resolvedBlockers = 0;
 
   for (const row of edgeRows.rows) {
     if (row.kind !== 'blocks') {
       relatedCounts[row.kind] = (relatedCounts[row.kind] ?? 0) + 1;
+      if (related.length < RELATED_LIMIT) {
+        related.push({
+          edgeId: row.edge_id,
+          kind: row.kind,
+          direction: row.direction,
+          id: row.other_id,
+          path: row.other_path,
+          title: row.other_title,
+          state: row.other_state,
+          category: isStateCategory(row.other_category) ? row.other_category : 'open',
+          note: row.note,
+        });
+      }
       continue;
     }
     const category = isStateCategory(row.other_category) ? row.other_category : 'open';
@@ -530,7 +609,7 @@ export async function getNodeBrief(
     parent,
     viaAlias: resolved.viaAlias,
     requestedPath: resolved.requestedPath,
-    facets: { direct, negated },
+    facets: { resolved: resolvedFacets, negated },
     children: {
       count: childrenByCategory.total,
       byCategory: childrenByCategory,
@@ -541,6 +620,7 @@ export async function getNodeBrief(
     resolvedBlockers,
     blocking,
     relatedCounts,
+    related,
     decisions,
     activity: {
       events7d: Number(activityCounts?.events_7d ?? 0),

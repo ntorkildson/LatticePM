@@ -22,7 +22,22 @@ export type Invalidation =
   | { kind: 'containing'; nodeId: string }
   | { kind: 'node'; nodeId: string }
   | { kind: 'edges'; nodeId: string }
-  | { kind: 'facets'; nodeId: string }
+  /**
+   * Every open facet panel, not one.
+   *
+   * Not keyed by node, and it used to be. `facet.set` names ONE node, but since migration 0007 a
+   * facet applies to that node and every descendant, and the event says nothing about the
+   * subtree — the server fans a corpus delta out per affected descendant precisely because the
+   * one event does not carry them. This planner has no ancestry either: it knows a node's cached
+   * parent and nothing above that, so "is the open node beneath the tagged one" is a question it
+   * cannot answer.
+   *
+   * The precise-looking alternative is the wrong one. Invalidating only the tagged node leaves a
+   * descendant's panel showing the facets it had before somebody tagged its area — stale, silent,
+   * and only fixed by a reload. At most one facet panel is mounted at a time, so the honest broad
+   * invalidation costs one refetch. Same trade, same reasoning, as `digests` below.
+   */
+  | { kind: 'facets' }
   | { kind: 'events'; nodeId: string }
   /** The directory, for a role change or a new account. */
   | { kind: 'principals' }
@@ -54,6 +69,32 @@ export type Invalidation =
    * invalidation would leave a badge on a row whose proposal has just been approved.
    */
   | { kind: 'proposals' }
+  /**
+   * One lens's own row: its query, its grouping, its pinned flag.
+   *
+   * Keyed by the id on the event, which for `lens.created` / `lens.updated` IS the lens node —
+   * `lens.id REFERENCES node(id)` — so there is no lookup to do.
+   */
+  | { kind: 'lens'; nodeId: string }
+  /** The sidebar's list of lenses. One query per filter, so no id. */
+  | { kind: 'lenses' }
+  /**
+   * Every open lens evaluation.
+   *
+   * Not keyed by lens, and that is the decision in this file that needed the most thought. A lens
+   * is a query over the WHOLE tree: a task created in `Art`, a state moved to blocked in
+   * `Engineering`, a facet set on an ancestor six branches away — any of them can add a row to a
+   * lens, remove one, or move a count between categories. Working out *which* lenses a given
+   * event touches means evaluating every lens's query against the changed node, in the browser,
+   * on every event. That is a matcher this planner does not have and should not grow.
+   *
+   * The broad answer is affordable for one specific reason: an evaluation query is only ever
+   * mounted while somebody is looking at a lens, which is at most one at a time, and React Query
+   * refetches only active queries. So "every open lens evaluation" is "the one on screen, if
+   * there is one" — one request, and the rollup a person is reading stays true while somebody
+   * else changes a state in another branch. That is the whole point of a cross-cutting view.
+   */
+  | { kind: 'lensResults' }
   /**
    * Everything. Reserved for a move or rename, which rewrites the path of every descendant —
    * there is no smaller honest answer, because the paths in every cached row below the moved
@@ -96,6 +137,7 @@ export function planInvalidation(event: Event, parentOf: ParentLookup): Invalida
       const parentId = str(payload, 'parent_id');
       plan.push(levelOf(parentId));
       if (nodeId !== null) plan.push({ kind: 'node', nodeId }, { kind: 'events', nodeId });
+      plan.push({ kind: 'lensResults' });
       break;
     }
 
@@ -122,7 +164,7 @@ export function planInvalidation(event: Event, parentOf: ParentLookup): Invalida
           { kind: 'events', nodeId },
         );
       }
-      plan.push({ kind: 'roots' });
+      plan.push({ kind: 'roots' }, { kind: 'lenses' }, { kind: 'lensResults' });
       break;
     }
 
@@ -135,13 +177,31 @@ export function planInvalidation(event: Event, parentOf: ParentLookup): Invalida
       // precise one; one that is cached but whose parent is not gets the scan.
       if (parentId !== undefined) plan.push(levelOf(parentId));
       else plan.push({ kind: 'containing', nodeId });
+      // A state change is the single most common reason a lens's rollup is now wrong: the row
+      // stays in the set and moves between categories, so the list looks identical and the
+      // number above it does not.
+      plan.push({ kind: 'lensResults' });
       break;
     }
 
+    /**
+     * Facets, on this node and — since 0007 — on everything beneath it.
+     *
+     * The event names one node and changed the resolved set of a whole subtree, which is why both
+     * of the invalidations that matter here are broad: `facets` for the panel of whatever node is
+     * open, which may be a descendant of the tagged one, and `lensResults` for a `facet:` lens
+     * whose membership just changed in a branch nobody is looking at. Each is one refetch, and
+     * the narrow version of either is a stale panel that only a reload fixes.
+     */
     case 'facet.set':
     case 'facet.removed': {
       if (nodeId === null) break;
-      plan.push({ kind: 'facets', nodeId }, { kind: 'node', nodeId }, { kind: 'events', nodeId });
+      plan.push(
+        { kind: 'facets' },
+        { kind: 'node', nodeId },
+        { kind: 'events', nodeId },
+        { kind: 'lensResults' },
+      );
       break;
     }
 
@@ -153,6 +213,34 @@ export function planInvalidation(event: Event, parentOf: ParentLookup): Invalida
         if (id !== null) plan.push({ kind: 'edges', nodeId: id });
       }
       if (nodeId !== null) plan.push({ kind: 'events', nodeId });
+      // A lens row carries its own edges, so the chips on it are stale now.
+      plan.push({ kind: 'lensResults' });
+      break;
+    }
+
+    /**
+     * Lenses (§4).
+     *
+     * `event.node_id` IS the lens node — `lens.id REFERENCES node(id)` — so both of these are
+     * keyed without a lookup, and a subtree subscription already delivers them.
+     *
+     * `lens.created` is emitted BESIDE the `node.created` of the same transaction rather than
+     * instead of it, so the tree-level invalidation above has already been planned by the time
+     * this case runs; what is left is the two things only a lens has, which is its own row and
+     * the sidebar list it may have just joined.
+     *
+     * `lens.updated` invalidates the results as well, and it is the entry this whole case exists
+     * for: without it a lens edited in another tab keeps showing the answer to the old question.
+     */
+    case 'lens.created': {
+      if (nodeId !== null) plan.push({ kind: 'lens', nodeId });
+      plan.push({ kind: 'lenses' });
+      break;
+    }
+
+    case 'lens.updated': {
+      if (nodeId !== null) plan.push({ kind: 'lens', nodeId }, { kind: 'events', nodeId });
+      plan.push({ kind: 'lenses' }, { kind: 'lensResults' });
       break;
     }
 

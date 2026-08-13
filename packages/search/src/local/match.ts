@@ -35,6 +35,8 @@ export interface CompileResult extends Compiled {
    * They are compiled as pass-through, so results are a superset rather than an error, and the
    * batch reports them so the UI can say "this part of your query was not applied" instead of
    * presenting a wrong answer as an answer.
+   *
+   * "Superset" holds under negation too, which took a fix: see `not` in `compileNode`.
    */
   readonly unsupported: readonly Query[];
 }
@@ -103,7 +105,28 @@ function compileNode(
     }
 
     case 'not': {
+      /**
+       * A clause this provider cannot evaluate must not become "matches nothing" here.
+       *
+       * Everything unsupported compiles to `PASS` and is declared, so a result list is a superset
+       * of the truth rather than a wrong answer. Inverting that turns it into `FAIL`, and the
+       * superset becomes the empty set — `-lens:Lens.UI` matching zero nodes while the palette
+       * says the clause was not applied, which is the worst pairing available: a confident empty
+       * answer beside a note admitting it could not be computed. `-has:blocker` and `-body:` had
+       * the same shape long before `lens:` made it easy to reach.
+       *
+       * So the whole `not` passes through whenever compiling its child declared anything. That is
+       * deliberately the SUBTREE and not just a bare unsupported child: for `-(lens:X title:y)`
+       * the child compiles to `title:y` alone, and negating that is NARROWER than the truth
+       * (`NOT (lens ∧ title) ⊇ NOT title`), so it would drop rows that really do match. Passing
+       * through is the only answer that stays a superset in every arrangement.
+       *
+       * The declarations the child pushed stay on `unsupported` — they are what the palette reads
+       * to annotate the query — so this widens the results without hiding why.
+       */
+      const declaredBefore = unsupported.length;
       const inner = compileNode(query.term, store, weights, unsupported);
+      if (unsupported.length > declaredBefore) return PASS;
       return { test: (row) => !inner.test(row), score: () => 0 };
     }
 
@@ -459,6 +482,25 @@ function compileField(
     case 'class':
       // Message class. A node is neither a user message nor a system message.
       return FAIL;
+
+    case 'lens':
+      /**
+       * Declared, never guessed at — and this is the clause that keeps the box instant.
+       *
+       * Resolving `lens:Lens.UI` means reading a row, and this provider runs in a browser against
+       * an in-memory corpus with no connection to anything. The tempting alternatives are both
+       * wrong: fetching the lens would turn every keystroke of `lens:` into a round trip, which
+       * is exactly the latency this index exists to remove, and matching on the ref as text would
+       * return confidently wrong rows.
+       *
+       * So the clause is compiled to the shared `PASS` — no allocation, no work in `test`, one
+       * entry pushed onto `unsupported` at COMPILE time rather than per row — and the palette
+       * renders "this part of your query was not applied" beside a result list that is a superset
+       * rather than an answer. A caller that needs the real thing evaluates the lens server-side,
+       * where the row is one join away.
+       */
+      unsupported.push(query);
+      return PASS;
 
     case 'date': {
       const at = Date.parse(value);

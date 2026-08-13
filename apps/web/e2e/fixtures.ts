@@ -165,6 +165,32 @@ async function signIn(page: Page, account: typeof ACCOUNT): Promise<void> {
 
 export const expect = test.expect;
 
+/**
+ * Make sure a facet key exists, carrying the values a spec is about to use.
+ *
+ * The REGISTRY survives truncation, deliberately and for the reason in this file's header:
+ * `facet_key` is not in `GRAPH_TABLES` because wiping the vocabulary would leave `createNode`
+ * with no kind to resolve a workflow from. So the first spec to run creates the key and every
+ * later one finds it already there — including one that needs a value the first did not register,
+ * which is precisely the cross-spec failure this helper exists to prevent. `node_facet` IS
+ * truncated, so the tags themselves are per-spec and every resolved set is rebuilt by the trigger
+ * from scratch.
+ */
+export async function ensureFacetKey(
+  api: LatticeClient,
+  key: string,
+  values: readonly string[],
+): Promise<void> {
+  const vocabulary = await api.facets.vocabulary();
+  const existing = vocabulary.find((entry) => entry.key === key);
+  if (existing === undefined) {
+    await api.facets.createKey({ key, multi: true, inheritable: true, values: [...values] });
+    return;
+  }
+  const missing = values.filter((value) => !existing.values.some((row) => row.value === value));
+  if (missing.length > 0) await api.facets.addValues(key, { values: [...missing] });
+}
+
 /** The page's load sentinel. Unchanged across an update means nothing reloaded. */
 export async function loadId(page: Page): Promise<number> {
   return page.evaluate(() => (window as unknown as { __latticeLoadId: number }).__latticeLoadId);

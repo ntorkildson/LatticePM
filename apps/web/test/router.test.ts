@@ -43,23 +43,38 @@ describe('parseRoute', () => {
   /**
    * The node views.
    *
-   * `channel` is the default and is never written into the hash, so `#/n/Game` keeps meaning what
-   * it meant in M1 and a URL somebody bookmarked last month still reads the way they wrote it.
-   * The other two are addressable because a mention and a digest are things you send somebody.
+   * An ABSENT view is still absent, so `#/n/Game` keeps meaning what it meant in M1 and a URL
+   * somebody bookmarked last month still reads the way they wrote it. What changed in M4 is that
+   * a view somebody NAMED survives the round trip, `channel` included — because a lens's default
+   * face is its results, so its conversation needs a URL of its own and the old
+   * collapse-`channel`-to-nothing rule would have left it with none.
    */
-  it('treats a bare node ref as the channel, and does not spell that out', () => {
+  it('leaves a bare node ref bare, meaning “this node’s default face”', () => {
     expect(parseRoute('#/n/Game')).toEqual({ name: 'node', ref: 'Game' });
-    expect(parseRoute('#/n/Game/channel')).toEqual({ name: 'node', ref: 'Game' });
-    expect(nodeHref('Game', { view: 'channel' })).toBe('#/n/Game');
+    expect(nodeHref('Game')).toBe('#/n/Game');
   });
 
-  it('addresses the mentions and digest views', () => {
+  it('keeps an explicitly named channel, so a lens’s conversation is addressable', () => {
+    expect(parseRoute('#/n/Game/channel')).toEqual({
+      name: 'node',
+      ref: 'Game',
+      view: 'channel',
+    });
+    expect(nodeHref('Game', { view: 'channel' })).toBe('#/n/Game/channel');
+  });
+
+  it('addresses the mentions, digest and lens views', () => {
     expect(parseRoute('#/n/Game/mentions')).toEqual({
       name: 'node',
       ref: 'Game',
       view: 'mentions',
     });
     expect(parseRoute('#/n/Game/digest')).toEqual({ name: 'node', ref: 'Game', view: 'digest' });
+    expect(parseRoute('#/n/Lens.UI/lens')).toEqual({
+      name: 'node',
+      ref: 'Lens.UI',
+      view: 'lens',
+    });
     expect(nodeHref('Game', { view: 'mentions' })).toBe('#/n/Game/mentions');
   });
 
@@ -82,8 +97,10 @@ describe('parseRoute', () => {
 
   it('round-trips the new forms too', () => {
     for (const hash of [
+      '#/n/Game/channel',
       '#/n/Game/mentions',
       '#/n/Game/digest',
+      '#/n/Lens.UI/lens',
       '#/n/Game.Combat.HUD/m/9f3c1f0a-0000-4000-8000-000000000000',
     ]) {
       expect(routeToHash(parseRoute(hash))).toBe(hash);

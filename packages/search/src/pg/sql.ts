@@ -23,37 +23,37 @@ import { compileGlob } from '../glob.js';
  */
 
 /**
- * A node's facets, aggregated from `node_facet`.
+ * A node's facets: `node.facets_resolved`, read straight off the row.
  *
- * Not `node.facets_resolved`: that column is the *inherited* set, which is M2 work and is `{}`
- * on every row today, so reading it made `facet:discipline=art` — the design's own example
- * query — match nothing here while the same filter matched correctly through the node corpus.
- * One filter meaning two different things depending on which surface asked is exactly the
- * silent wrongness this planner exists to refuse, so both the projection and the push-down read
- * the direct facets, matching `NODE_DOC_SELECT` in `@lattice/core`. Negated rows are excluded:
- * a negation says the node does *not* carry the value. When inheritance lands, this join is
- * what `facets_resolved` replaces.
+ * This used to be a `LEFT JOIN LATERAL` that aggregated `node_facet` per candidate row, with a
+ * comment explaining that it was standing in for `facets_resolved` until inheritance existed —
+ * the column was `{}` on every row, so reading it made `facet:discipline=art`, the design's own
+ * example query, match nothing. Migration 0007 made the column real and trigger-maintained, so
+ * the stand-in is gone and there is no join here at all.
  *
- * `LEFT JOIN LATERAL` rather than a grouped scan of the whole table, because this query already
- * has a `node` row in hand and `node_facet`'s primary key leads with `node_id`.
+ * Three things got better at once, which is why this is the shape the planner wanted all along:
+ *
+ *  - **The answer is now the right one.** `facet:` matches a node that inherits the value from an
+ *    ancestor, which is what a facet has always meant in the design and what the client-side
+ *    matcher — reading the same resolved set through the node corpus — now also answers. One
+ *    filter, one meaning, whichever surface asked.
+ *  - **The push-down is cheaper.** A per-row lateral aggregate becomes a column reference, and
+ *    `node_facets_gin` (jsonb_ops) can serve `@>` and `?` directly instead of the planner having
+ *    to materialise a jsonb object per candidate before testing it.
+ *  - **Negation is total without any help.** See below.
  */
-export const FACETS_JOIN = `
-    LEFT JOIN LATERAL (
-      SELECT jsonb_object_agg(grouped.key, grouped.values) AS facets
-        FROM (SELECT nf.key, jsonb_agg(nf.value ORDER BY nf.value) AS values
-                FROM node_facet nf
-               WHERE nf.node_id = n.id AND nf.negated = false
-               GROUP BY nf.key) grouped
-    ) facets ON true`;
 
 /**
- * The expression that reads the join above.
+ * The expression every facet clause reads.
  *
- * `coalesce` is load-bearing, not defensive: the lateral yields `NULL` for a node with no
- * facets, and `NOT (NULL @> …)` is `NULL`, which would quietly drop untagged nodes from
- * `-facet:system=ui`. An empty object keeps negation total, as it is on the client.
+ * The `coalesce` survives the rewrite even though `facets_resolved` is `NOT NULL DEFAULT '{}'`
+ * and the message query reaches `node` by an inner join, so no NULL can arrive here today. It
+ * stays because of what it protects: `NOT (NULL @> …)` is `NULL`, not `TRUE`, and that would
+ * quietly drop untagged nodes from `-facet:system=ui` rather than matching them. Negation being
+ * total is the property this planner exists to preserve, and it should not become a fact about
+ * how the `node` row happened to get into the query.
  */
-export const FACETS_COLUMN = `coalesce(facets.facets, '{}'::jsonb)`;
+export const FACETS_COLUMN = `coalesce(n.facets_resolved, '{}'::jsonb)`;
 
 export class Params {
   readonly values: unknown[] = [];
@@ -73,8 +73,31 @@ export interface Plan {
 
 export type TextMode = 'substring' | 'fts';
 
+/**
+ * What the rows coming back are.
+ *
+ * One planner, two corpora. `message` is the original caller — `PgMessageProvider` joins
+ * `message m` to its channel's `node n` — and `node` is what a lens evaluates over, where there
+ * is no `m` in scope at all. Making this explicit rather than sniffing at `textColumn` is what
+ * stops the two from quietly sharing a wrong answer: `date:` means the message's `created_at` on
+ * one and the node's `updated_at` on the other, and `is:system` is a message class that no node
+ * can ever have.
+ *
+ * The clauses that differ are exactly the ones that name a column only one of the two has. Every
+ * clause that reads `n.` — path, title, facets, state, kind, assignee, pm — is identical for
+ * both, which is the reason a second planner would have been a bug rather than a duplication.
+ */
+export type PlanTarget = 'message' | 'node';
+
 export interface PlanContext {
   readonly params: Params;
+  /**
+   * Which corpus the plan is being built for. See `PlanTarget`.
+   *
+   * Optional, defaulting to `message`, so the shape a caller wrote before lenses existed still
+   * means what it meant. A node planner has to say so.
+   */
+  readonly target?: PlanTarget;
   /**
    * How a bare term is matched.
    *
@@ -94,6 +117,16 @@ export interface PlanContext {
 }
 
 const NOTHING: Plan = { sql: null, residual: null };
+
+/**
+ * A clause that is meaningful in the language but unsatisfiable for this corpus.
+ *
+ * `is:system` over nodes, `has:thread` over nodes: the clause parsed, it is well-formed, and no
+ * node will ever match it. That is a `FALSE` predicate and NOT an unsupported clause — the
+ * difference matters, because "I could not evaluate this" makes a UI warn and "nothing matches
+ * this" is simply the answer.
+ */
+const NEVER: Plan = { sql: 'FALSE', residual: null };
 
 export function planQuery(query: Query, ctx: PlanContext): Plan {
   switch (query.op) {
@@ -143,6 +176,17 @@ export function planQuery(query: Query, ctx: PlanContext): Plan {
         };
       }
       const pattern = ctx.params.add(`%${escapeLike(value)}%`);
+      if (ctx.target === 'node') {
+        // The same ladder the client-side matcher walks (`local/match.ts`): path, title,
+        // objective, body. Membership only — the ordering that makes an exact segment beat a
+        // substring is the ranker's job and is not expressible as a WHERE clause.
+        return {
+          sql:
+            `(n.path::text ILIKE ${pattern} OR n.title ILIKE ${pattern} ` +
+            `OR coalesce(n.objective, '') ILIKE ${pattern} OR ${ctx.textColumn} ILIKE ${pattern})`,
+          residual: null,
+        };
+      }
       // Also matched against the channel's path and title: the corpus is messages, but "in the
       // Inventory channel" is part of what someone means when they type `inven`.
       return {
@@ -229,16 +273,30 @@ function planField(query: Extract<Query, { op: 'field' }>, ctx: PlanContext): Pl
       };
 
     case 'class':
+      // A node is neither a user message nor a system message.
+      if (ctx.target === 'node') return NEVER;
       return { sql: `(m.class = ${p.add(query.value)}::message_class)`, residual: null };
 
-    case 'date':
+    case 'date': {
+      // "Last activity" is the message's own timestamp for a message and the node's `updated_at`
+      // for a node — the same question, asked of the row in front of you.
+      const column = ctx.target === 'node' ? 'n.updated_at' : 'm.created_at';
       return {
         sql:
           query.cmp === 'before'
-            ? `(m.created_at < ${p.add(query.value)}::timestamptz)`
-            : `(m.created_at >= ${p.add(query.value)}::timestamptz)`,
+            ? `(${column} < ${p.add(query.value)}::timestamptz)`
+            : `(${column} >= ${p.add(query.value)}::timestamptz)`,
         residual: null,
       };
+    }
+
+    case 'lens':
+      // Never pushes, and never post-filters either: this term names a lens whose query has to be
+      // read out of the database and spliced in, which happens above every provider (see the
+      // `lens` entry in `FieldName`). A term that reached the planner unexpanded is one the
+      // caller did not expand, and the honest answer is "I could not evaluate this" rather than a
+      // predicate invented from a path.
+      return { sql: null, residual: query };
 
     case 'has':
       return planHas(query.value, ctx);
@@ -261,9 +319,10 @@ function planHas(target: string, ctx: PlanContext): Plan {
         residual: null,
       };
     case 'decision':
-      return { sql: '(m.is_decision)', residual: null };
+      // A node does not have a decision; its channel does, and that is a different corpus.
+      return ctx.target === 'node' ? NEVER : { sql: '(m.is_decision)', residual: null };
     case 'thread':
-      return { sql: '(m.thread_ts IS NOT NULL)', residual: null };
+      return ctx.target === 'node' ? NEVER : { sql: '(m.thread_ts IS NOT NULL)', residual: null };
     case 'progress':
       return { sql: '(n.progress IS NOT NULL)', residual: null };
     case 'facet':

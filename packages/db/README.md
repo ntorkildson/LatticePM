@@ -28,7 +28,7 @@ mirrors the SQL; the SQL is the authority.
 | `node_kind`                                         | Registry, not an enum. Each kind names a default workflow.            |
 | `node`                                              | `path` is `ltree`; `id` is identity. Roots have `parent_id IS NULL`.  |
 | `channel`                                           | `channel.id = node.id`. Created in the same transaction as the node.  |
-| `facet_key`, `facet_value`, `node_facet`            | Authored facets. Inheritance resolution is M2.                        |
+| `facet_key`, `facet_value`, `node_facet`            | Authored facets, negations included. The effective set is `node.facets_resolved`, maintained by `0007`'s triggers. |
 | `edge`                                              | Overlay graph. `blocks` kept acyclic by trigger.                      |
 | `path_alias`                                        | One row per move, resolved by prefix.                                 |
 | `event`                                             | Append-only, `seq` is the cursor everything resumes from.             |

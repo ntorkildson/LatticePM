@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { formatQuery, type Query } from '../src/ast.js';
 import { parseQuery, parseQueryStrict } from '../src/parse/parse.js';
 import { QuerySyntaxError } from '../src/parse/errors.js';
+import { FILTERS, FILTER_NAMES } from '../src/parse/filters.js';
 
 /** Parse and assert there were no diagnostics. */
 function ast(source: string): Query {
@@ -371,6 +372,48 @@ describe('remaining filters', () => {
       cmp: 'contains',
       value: 'controller',
     });
+  });
+
+  /**
+   * `lens:` carries its reference unresolved, and that is the whole design (M4).
+   *
+   * The parser is pure and synchronous — it runs on every keystroke in a browser — and resolving
+   * a lens means reading a row. So the term names the lens and the evaluator expands it. These
+   * assertions pin that the parser does no lookup and invents no predicate.
+   */
+  it('parses lens: into a reference term the evaluator resolves', () => {
+    expect(ast('lens:Lens.UI')).toEqual({
+      op: 'field',
+      field: 'lens',
+      cmp: 'eq',
+      value: 'Lens.UI',
+    });
+    // A UUID is a reference too; the parser does not care which form.
+    expect(ast('lens:9f3cbb0e-2d6a-4a3f-8b21-0e0e0f5a1c77')).toMatchObject({
+      field: 'lens',
+      value: '9f3cbb0e-2d6a-4a3f-8b21-0e0e0f5a1c77',
+    });
+  });
+
+  it('combines a lens reference with ordinary clauses', () => {
+    expect(ast('lens:Lens.UI is:blocked')).toEqual({
+      op: 'and',
+      terms: [
+        { op: 'field', field: 'lens', cmp: 'eq', value: 'Lens.UI' },
+        { op: 'field', field: 'stateCategory', cmp: 'eq', value: 'blocked' },
+      ],
+    });
+  });
+
+  it('round-trips lens: through formatQuery', () => {
+    expect(formatQuery(parseQueryStrict('lens:Lens.UI -state:dropped'))).toBe(
+      'lens:Lens.UI -state:dropped',
+    );
+  });
+
+  it('is one entry in FILTERS, so completion and the docs table get it for free', () => {
+    expect(FILTER_NAMES).toContain('lens');
+    expect(FILTERS.find((filter) => filter.name === 'lens')?.example).toBe('lens:Lens.UI');
   });
 
   it('accepts a quoted filter value with spaces', () => {

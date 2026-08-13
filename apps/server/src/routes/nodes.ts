@@ -5,6 +5,7 @@ import {
   createdNodeWireSchema,
   encodeNode,
   encodeNodeFacet,
+  encodeResolvedFacet,
   eventAckWireSchema,
   facetChangeWireSchema,
   facetListWireSchema,
@@ -413,15 +414,21 @@ export function registerNodeRoutes(router: Router): void {
       operationId: 'listNodeFacets',
       summary: 'List a node’s facets',
       description:
-        'Facets authored directly on this node, including negations. Inherited resolution is M2; `node.facetsResolved` is `{}` until then.',
+        'Every facet that applies to this node, with where each came from: `authored` on this node, `inherited` from an ancestor (named in `source`), or `negated` here. This is the same resolved set `facet:` search matches against, so the two can never disagree.',
       tags: ['facets'],
       params: refParams,
-      responses: [{ status: 200, schema: facetListWireSchema, description: 'Authored facets.' }],
+      responses: [
+        {
+          status: 200,
+          schema: facetListWireSchema,
+          description: 'Authored, inherited, and negated facets.',
+        },
+      ],
       errors: [400, 401, 403, 404],
     },
     async ({ params, caller, deps }) => {
       const facets = await deps.service.listFacets(caller, nodeRefFromParam(params.ref));
-      return { body: { facets: facets.map(encodeNodeFacet) } };
+      return { body: { facets: facets.map(encodeResolvedFacet) } };
     },
   );
 

@@ -54,7 +54,15 @@ export {
 } from './local/snapshot.js';
 
 export { PgMessageProvider, type SqlExecutor } from './pg/message-provider.js';
-export { planQuery, Params, escapeLike, type Plan, type TextMode } from './pg/sql.js';
+export {
+  planQuery,
+  Params,
+  escapeLike,
+  type Plan,
+  type PlanContext,
+  type PlanTarget,
+  type TextMode,
+} from './pg/sql.js';
 export { evaluateMessage, testMessage } from './pg/message-match.js';
 
 export {

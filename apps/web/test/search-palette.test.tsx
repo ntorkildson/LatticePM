@@ -99,16 +99,16 @@ describe('SearchPalette', () => {
     expect(screen.getAllByTestId('search-result')[0]).toHaveTextContent('Retired');
   });
 
-  it('matches the facets authored on a node, and says only inheritance is missing', async () => {
-    // The snapshot carries each node's direct `node_facet` rows, so this is a real hit rather
-    // than the zero results this box used to return. The notice that survives is about the half
-    // that genuinely is not live: a child does not match a facet its ancestor carries.
+  it('matches a facet without apologising for it', async () => {
+    // The snapshot carries `node.facets_resolved`, which since migration 0007 is the effective
+    // set — a node's own facets plus everything it inherits. There is no longer a half of this
+    // filter that does not work, so there is no notice, and a stale caveat telling somebody to
+    // stop using a filter that works is worse than none.
     const { user } = open();
     await user.type(screen.getByTestId('search-input'), 'facet:discipline=audio');
 
     expect(screen.getAllByTestId('search-result')[0]).toHaveTextContent('Audio');
-    expect(screen.getByTestId('facet-notice')).toHaveTextContent(/inheritance is M2/i);
-    expect(screen.getByTestId('facet-notice')).not.toHaveTextContent(/not live/i);
+    expect(screen.queryByTestId('facet-notice')).toBeNull();
   });
 
   it('reports a clause the local index could not evaluate', async () => {
@@ -257,5 +257,113 @@ describe('SearchPalette, messages', () => {
     // corpus still answered, and 'ammo' simply matches no node.
     expect(screen.queryAllByTestId('search-result')).toHaveLength(0);
     expect(screen.getByTestId('search-stats')).toHaveTextContent(/nodes/);
+  });
+});
+
+/**
+ * Saving a query as a lens.
+ *
+ * The claim is about a moment rather than a feature: a filter turns out to be worth keeping while
+ * you are still typing it, and if keeping it costs a trip to another screen nobody keeps it. So
+ * the assertions are that it is one keystroke from the box, that it never offers to save a query
+ * the server would refuse, and that it guesses where lenses live from the tree instead of from a
+ * setting somebody has to maintain.
+ */
+describe('saving a query as a lens', () => {
+  const WITH_LENSES = [
+    ...CORPUS,
+    { path: 'Lens.Blocked', title: 'Blocked everywhere', nodeKind: 'lens' },
+    { path: 'Lens.Art', title: 'Art', nodeKind: 'lens' },
+  ];
+
+  function openWithLenses(): {
+    user: ReturnType<typeof userEvent.setup>;
+    onClose: () => void;
+    create: ReturnType<typeof vi.fn>;
+  } {
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    const create = vi.fn().mockImplementation((input: { title: string }) =>
+      Promise.resolve({
+        lens: {
+          node: { id: fixtureId('new-lens'), path: `Lens.${input.title}`, title: input.title },
+          query: 'ui',
+          groupBy: null,
+          pinned: true,
+        },
+        channelId: fixtureId('new-lens'),
+        eventSeq: 1n,
+      }),
+    );
+    const client = { lenses: { create } } as unknown as LatticeClient;
+    renderWithLattice(<SearchPalette onClose={onClose} />, {
+      index: makeIndex(WITH_LENSES),
+      context: { client },
+    });
+    return { user, onClose, create };
+  }
+
+  it('offers nothing to save until there is a query, and nothing while it is malformed', async () => {
+    const { user } = openWithLenses();
+    expect(screen.queryByTestId('save-as-lens')).toBeNull();
+
+    await user.type(screen.getByTestId('search-input'), literal('in:Game..Audio'));
+    // It parses badly, so the server would refuse it; offering the button would be inviting
+    // somebody to press something that cannot work.
+    expect(screen.getByTestId('parse-error')).toBeInTheDocument();
+    expect(screen.queryByTestId('save-as-lens')).toBeNull();
+  });
+
+  it('opens the form on ⌘↵, prefilled from the query and from where the lenses already are', async () => {
+    const { user } = openWithLenses();
+    await user.type(screen.getByTestId('search-input'), 'ui is:blocked');
+    await user.keyboard('{Meta>}{Enter}{/Meta}');
+
+    expect(screen.getByTestId('save-lens-form')).toBeInTheDocument();
+    expect(screen.getByTestId('lens-title-input')).toHaveValue('ui is:blocked');
+    // Both existing lenses live under `Lens`, so that is the guess — read out of the in-browser
+    // corpus, with no request and no configured default.
+    expect(screen.getByTestId('lens-parent-input')).toHaveValue('Lens');
+  });
+
+  it('creates the lens and navigates to it', async () => {
+    const { user, onClose, create } = openWithLenses();
+    await user.type(screen.getByTestId('search-input'), 'ui');
+    await user.click(screen.getByTestId('save-as-lens'));
+
+    await user.clear(screen.getByTestId('lens-title-input'));
+    await user.type(screen.getByTestId('lens-title-input'), 'UI everywhere');
+    await user.click(screen.getByTestId('lens-save-submit'));
+
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(create.mock.calls[0]?.[0]).toEqual({
+      title: 'UI everywhere',
+      query: 'ui',
+      pinned: true,
+      parent: { path: 'Lens' },
+    });
+    await waitFor(() => expect(window.location.hash).toBe(`#/n/${fixtureId('new-lens')}`));
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('makes it a root when the parent is cleared', async () => {
+    const { user, create } = openWithLenses();
+    await user.type(screen.getByTestId('search-input'), 'ui');
+    await user.click(screen.getByTestId('save-as-lens'));
+    await user.clear(screen.getByTestId('lens-parent-input'));
+    await user.click(screen.getByTestId('lens-save-submit'));
+
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(create.mock.calls[0]?.[0]).not.toHaveProperty('parent');
+  });
+
+  it('abandons a half-filled form when the query changes underneath it', async () => {
+    const { user } = openWithLenses();
+    await user.type(screen.getByTestId('search-input'), 'ui');
+    await user.click(screen.getByTestId('save-as-lens'));
+    expect(screen.getByTestId('save-lens-form')).toBeInTheDocument();
+
+    await user.type(screen.getByTestId('search-input'), ' is:blocked');
+    expect(screen.queryByTestId('save-lens-form')).toBeNull();
   });
 });

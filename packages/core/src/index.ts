@@ -125,6 +125,18 @@ export {
   type UnarchivedNodes,
 } from './nodes.js';
 
+export {
+  archiveLens,
+  createLens,
+  evaluateLens,
+  getLens,
+  listLenses,
+  updateLens,
+  type CreatedLens,
+  type LensTarget,
+  type UpdatedLens,
+} from './lenses.js';
+
 export { patchNode, type PatchedNode } from './patch.js';
 
 export {
@@ -168,6 +180,7 @@ export {
   type BriefEdgeRef,
   type BriefEvent,
   type BriefNodeRef,
+  type BriefRelatedEdge,
   type BriefState,
   type NodeBrief,
   type NodeBriefOptions,

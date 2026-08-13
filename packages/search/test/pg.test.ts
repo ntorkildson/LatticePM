@@ -6,6 +6,7 @@ import { ProviderReadOnlyError, type ResultBatch, type SearchResult } from '../s
 import { compareResults } from '../src/rank.js';
 import { SearchService } from '../src/merge.js';
 import { LocalNodeProvider } from '../src/local/provider.js';
+import { Params, planQuery } from '../src/pg/sql.js';
 import {
   connectFixture,
   createBlockedEdge,
@@ -301,13 +302,16 @@ describe('field filters, pushed into SQL', () => {
    * The regression this suite did not catch for a milestone.
    *
    * `Game.Inventory.UI` carries `discipline=art` in `node_facet`, and this asserted `[]` —
-   * because both the projection and the push-down read `node.facets_resolved`, the *inherited*
-   * set, which is M2 work and `{}` on every row. The node corpus had already been moved onto
-   * the direct facets, so the same filter meant two different things depending on whether the
-   * question arrived at the client index or at `GET /search`. The old fixture hid it by writing
-   * straight into `facets_resolved`, which nothing in production ever does.
+   * because both the projection and the push-down read `node.facets_resolved`, which was `{}` on
+   * every row for want of anything to fill it. The node corpus had been moved onto the authored
+   * rows to compensate, so the same filter meant two different things depending on whether the
+   * question arrived at the client index or at `GET /search`.
+   *
+   * Migration 0007 closed it from the other end: the resolved column is real, both surfaces read
+   * it again, and they agree. This assertion is unchanged because the answer is unchanged — the
+   * node is tagged directly and nothing above it carries the value.
    */
-  it('matches a directly tagged node, not the empty resolved column', async () => {
+  it('matches a tagged node through the resolved column', async () => {
     expect(await texts('facet:discipline=art')).toEqual([ids.m3]);
     // Multi-valued: the same node also carries `system=ui`, and either value matches.
     expect(await texts('facet:discipline=art facet:system=ui')).toEqual([ids.m3]);
@@ -406,6 +410,94 @@ describe('field filters, pushed into SQL', () => {
     expect(await texts('archived')).toEqual([]);
     const { results } = await run('archived', provider, { includeArchived: true });
     expect(results.map((result) => result.id)).toEqual([ids.m6]);
+  });
+});
+
+/**
+ * The planner has two corpora now, and the difference is exactly the columns only one of them has.
+ *
+ * These assertions are on the SQL text rather than on rows, because that is what the difference
+ * IS: a node has no `m`, so `date:` has to read `n.updated_at` and `is:system` has to be
+ * unsatisfiable rather than a reference to a table that is not in the FROM clause. Everything
+ * that reads `n.` — path, facets, state, kind — is untouched, which is why one planner serves
+ * both instead of two drifting apart.
+ */
+describe('planning against the node corpus (M4)', () => {
+  function plan(source: string, target: 'message' | 'node') {
+    const params = new Params();
+    return planQuery(parseQueryStrict(source), {
+      params,
+      target,
+      textMode: 'substring',
+      textColumn: target === 'node' ? "coalesce(n.body, '')" : 'm.text',
+    });
+  }
+
+  it('reads a date filter off the node for nodes and off the message for messages', () => {
+    expect(plan('after:2026-07-01', 'node').sql).toContain('n.updated_at >=');
+    expect(plan('after:2026-07-01', 'message').sql).toContain('m.created_at >=');
+  });
+
+  it('compiles message-only clauses to FALSE for nodes, not to unsupported', () => {
+    // Unsatisfiable and unsupported are different answers. "Nothing matches" is the answer;
+    // "I could not evaluate this" makes a caller warn.
+    for (const source of ['is:system', 'has:decision', 'has:thread']) {
+      const planned = plan(source, 'node');
+      expect(planned.sql).toBe('FALSE');
+      expect(planned.residual).toBeNull();
+    }
+  });
+
+  it('searches a node’s own text, not a message body', () => {
+    const sql = plan('inven', 'node').sql ?? '';
+    expect(sql).toContain('n.path::text ILIKE');
+    expect(sql).toContain('n.title ILIKE');
+    expect(sql).toContain("coalesce(n.objective, '') ILIKE");
+    expect(sql).not.toContain('m.');
+  });
+
+  it('NEVER PUSHES a lens: term, on either corpus', () => {
+    for (const target of ['node', 'message'] as const) {
+      const planned = plan('lens:Lens.UI', target);
+      expect(planned.sql).toBeNull();
+      expect(planned.residual).toEqual({
+        op: 'field',
+        field: 'lens',
+        cmp: 'eq',
+        value: 'Lens.UI',
+      });
+    }
+  });
+
+  it('keeps an unexpanded lens: term out of the pushed half of a conjunction', () => {
+    const planned = plan('kind:task lens:Lens.UI', 'node');
+    // The pushable half still narrows, and the reference comes back as a residual so a caller
+    // reports it rather than presenting a superset as an answer.
+    expect(planned.sql).toContain('lower(n.kind)');
+    expect(planned.residual).toMatchObject({ field: 'lens' });
+  });
+
+  it('does not push a NEGATED unevaluable clause either, so it never narrows to nothing', () => {
+    // The counterpart of the local matcher's `not` fix. This planner never had that bug and this
+    // pins that it stays that way: a `not` whose child could not be planned comes back whole as a
+    // residual rather than becoming `NOT <nothing>`. `evaluateLens` then uses `TRUE` for the
+    // predicate and declares the clause, so `-lens:Lens.UI` is a superset with a note attached
+    // rather than the confident empty list the browser index used to return.
+    //
+    // `-has:blocker` is not in this list on purpose: the server HAS the edge table, so that one
+    // is answerable here and pushes as a real `NOT EXISTS`. It is only the browser index that
+    // cannot evaluate it, which is why the two halves need different tests for the same rule.
+    for (const source of ['-lens:Lens.UI', '-/CL\\s*\\d{6,}/']) {
+      const planned = plan(source, 'node');
+      expect(planned.sql).toBeNull();
+      expect(planned.residual).toMatchObject({ op: 'not' });
+    }
+
+    // And the pushable half of a conjunction still narrows around it.
+    const conjunction = plan('kind:task -lens:Lens.UI', 'node');
+    expect(conjunction.sql).toContain('lower(n.kind)');
+    expect(conjunction.sql).not.toContain('NOT');
+    expect(conjunction.residual).toMatchObject({ op: 'not' });
   });
 });
 

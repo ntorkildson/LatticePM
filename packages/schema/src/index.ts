@@ -5,6 +5,7 @@ export * from './workflow.js';
 export * from './node.js';
 export * from './facet.js';
 export * from './edge.js';
+export * from './lens.js';
 export * from './auth.js';
 export * from './token.js';
 export * from './proposal.js';

@@ -1,4 +1,4 @@
-import { expect, indexReady, test } from './fixtures.js';
+import { ensureFacetKey, expect, indexReady, test } from './fixtures.js';
 
 /**
  * The two screenshots the workstream is judged on, taken from the same real stack as the
@@ -85,4 +85,106 @@ test('captures the tree view and the search palette', async ({ page, open, api }
   await page.waitForTimeout(300);
 
   await page.screenshot({ path: `${SHOTS}/search-palette.png`, fullPage: false });
+});
+
+/**
+ * The lens, in the two shapes worth documenting.
+ *
+ * A picture of a lens is the fastest answer to "why is this not just a saved search": the rows
+ * are in four different branches on three different workflows, the counts above them are over the
+ * whole match set, and the thing has a title, a path and a conversation tab. Two shots — flat and
+ * grouped — because the grouped one is where the cross-discipline claim becomes visible.
+ */
+test('captures a lens, flat and grouped', async ({ page, open, api }) => {
+  await ensureFacetKey(api, 'discipline', ['ui', 'art', 'audio', 'eng']);
+
+  const areas: Record<string, [string, string][]> = {
+    // area -> [branch slug, discipline]
+    Design: [
+      ['Inventory', 'ui'],
+      ['Onboarding', 'ui'],
+    ],
+    Art: [
+      ['HUD', 'ui'],
+      ['Characters', 'art'],
+    ],
+    Engineering: [
+      ['Frontend', 'ui'],
+      ['Backend', 'eng'],
+    ],
+    Audio: [['Footsteps', 'audio']],
+  };
+
+  const leaves: [string, string, 'task' | 'doc' | 'bug', string][] = [
+    ['Design.Inventory', 'Grid', 'task', 'active'],
+    ['Design.Inventory', 'Spec', 'doc', 'locked'],
+    ['Design.Onboarding', 'FirstRun', 'task', 'blocked'],
+    ['Art.HUD', 'IconSet', 'task', 'blocked'],
+    ['Art.HUD', 'Minimap', 'task', 'active'],
+    ['Art.Characters', 'Hero', 'task', 'active'],
+    ['Engineering.Frontend', 'Widgets', 'bug', 'merged'],
+    ['Engineering.Frontend', 'Router', 'bug', 'in_progress'],
+    ['Engineering.Backend', 'Jobs', 'bug', 'todo'],
+    ['Audio.Footsteps', 'Mixing', 'task', 'active'],
+  ];
+
+  for (const [area, branches] of Object.entries(areas)) {
+    const root = await api.nodes.create({ title: area, slug: area, kind: 'area' });
+    for (const [slug, discipline] of branches) {
+      const branch = await api.nodes.create({
+        parent: { id: root.node.id },
+        title: slug.replace(/([a-z])([A-Z])/g, '$1 $2'),
+        slug,
+        kind: 'feature',
+      });
+      await api.facets.set(branch.node.id, { key: 'discipline', value: discipline });
+    }
+  }
+  await api.nodes.create({ title: 'Lens', slug: 'Lens', kind: 'area' });
+
+  for (const [parent, slug, kind, state] of leaves) {
+    const created = await api.nodes.create({
+      parent: { path: parent },
+      title: slug.replace(/([a-z])([A-Z])/g, '$1 $2'),
+      slug,
+      kind,
+    });
+    await api.nodes.patch(created.node.id, { state });
+  }
+
+  // One typed edge, so a result row shows a blocker with its direction.
+  await api.edges.create({
+    kind: 'blocks',
+    src: { path: 'Art.HUD.IconSet' },
+    dst: { path: 'Design.Inventory.Grid' },
+  });
+
+  const lens = await api.lenses.create({
+    parent: { path: 'Lens' },
+    title: 'UI, everywhere',
+    query: 'facet:discipline=ui',
+    pinned: true,
+  });
+
+  await open(`/n/${lens.lens.node.id}`);
+  await expect(page.getByTestId('lens-view')).toBeVisible();
+  await expect(page.getByTestId('lens-row').first()).toBeVisible();
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: `${SHOTS}/lens.png`, fullPage: false });
+
+  await page.getByTestId('lens-group-by').selectOption('path:1');
+  await expect(page.getByTestId('lens-group').first()).toBeVisible();
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: `${SHOTS}/lens-grouped.png`, fullPage: false });
+
+  // And the moment before either of those exists: a query that has just turned out to be worth
+  // keeping, one keystroke from becoming a node.
+  await indexReady(page);
+  await page.getByTestId('open-palette').click();
+  await page.getByTestId('search-input').fill('is:blocked facet:discipline=ui');
+  await expect(page.getByTestId('search-result').first()).toBeVisible();
+  await page.getByTestId('save-as-lens').click();
+  await page.getByTestId('lens-title-input').fill('UI, blocked');
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: `${SHOTS}/lens-save.png`, fullPage: false });
 });

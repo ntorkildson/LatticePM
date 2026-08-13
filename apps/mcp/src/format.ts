@@ -262,8 +262,11 @@ const CATEGORY_ORDER: readonly StateCategory[] = ['blocked', 'active', 'open', '
  */
 export function encodeBrief(brief: NodeBrief): Record<string, unknown> {
   const node = brief.node;
+  // `resolved`, not the authored rows: an agent that found this node with `facet:discipline=art`
+  // has to see that facet here, and until this read `node.facets_resolved` it did not. Both keys
+  // are omitted when empty, which is why a leaf with no facets says the word `facets` nowhere.
   const facets: Record<string, unknown> = {};
-  if (Object.keys(brief.facets.direct).length > 0) facets.direct = brief.facets.direct;
+  if (Object.keys(brief.facets.resolved).length > 0) facets.resolved = brief.facets.resolved;
   if (Object.keys(brief.facets.negated).length > 0) facets.negated = brief.facets.negated;
 
   const children: Record<string, unknown> = {};
@@ -330,6 +333,22 @@ export function encodeBrief(brief: NodeBrief): Record<string, unknown> {
     ...(brief.resolvedBlockers > 0 ? { resolvedBlockers: brief.resolvedBlockers } : {}),
     ...(brief.blocking.length > 0 ? { blocking: brief.blocking.map(edge) } : {}),
     ...(Object.keys(brief.relatedCounts).length > 0 ? { relatedEdges: brief.relatedCounts } : {}),
+    // The counts say how many; this says which. Both, because `relatedEdges` is the whole truth
+    // and this list is capped — a node with forty `references` reports forty and names 25.
+    ...(brief.related.length > 0
+      ? {
+          related: brief.related.map((entry) => ({
+            edgeId: entry.edgeId,
+            kind: entry.kind,
+            direction: entry.direction,
+            path: entry.path,
+            title: entry.title,
+            state: entry.state,
+            category: entry.category,
+            ...(entry.note === null ? {} : { note: entry.note }),
+          })),
+        }
+      : {}),
     ...(brief.decisions.length > 0
       ? {
           decisions: brief.decisions.map((decision) => ({

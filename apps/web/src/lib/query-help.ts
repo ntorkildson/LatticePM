@@ -5,9 +5,15 @@ import type { ParseError } from '@lattice/search';
  * Presenting a query back to the person typing it.
  *
  * Three jobs, all pure so they can be tested without a DOM: split the source into the runs that
- * do and do not carry a diagnostic, so the bad token can be underlined in place; turn the
- * clauses a provider could not evaluate into a sentence a human can act on; and notice the one
- * filter that parses perfectly and still cannot work yet.
+ * do and do not carry a diagnostic, so the bad token can be underlined in place; turn the clauses
+ * a provider could not evaluate into a sentence a human can act on, in two registers — the
+ * palette's and a lens's; and read out of the AST an intent that is a query *option* rather than
+ * a clause, which today is `is:archived`.
+ *
+ * There used to be a fourth: a standing notice that `facet:` matched authored facets only,
+ * because inheritance was not built. It is gone rather than reworded — migration 0007 made
+ * inheritance real, and a warning telling somebody to stop using a filter that works is worse
+ * than no warning at all.
  */
 
 export interface QuerySegment {
@@ -88,23 +94,24 @@ export function describeUnsupported(unsupported: readonly Query[]): string[] {
 }
 
 /**
- * `facet:` matches authored facets, and only authored facets. Say which half is missing.
+ * The same contract, for a result that arrived from the server.
  *
- * The snapshot the client index is built from carries each node's *direct* facets — the rows in
- * `node_facet` — so `facet:discipline=art` finds the nodes somebody tagged, here and over MCP.
- * What is not live is *inheritance*: `node.facets_resolved` is M2 and is `{}` on every row, so a
- * child does not match a facet its parent carries.
+ * `LensEvaluation.unsupported` is a list of *source strings*, not `Query` nodes — the server
+ * formats each clause on its way out, because a lens's compiled AST is deliberately not on the
+ * wire. So this is the twin of `describeUnsupported` above rather than a caller of it.
  *
- * This notice used to say facet search was not live at all, which was true of the corpus that
- * projected `facets_resolved`. It is now the wrong warning, and the wrong warning is worse than
- * none: it tells somebody to stop using a filter that works.
+ * The wording is harder than the palette's, and the difference is not cosmetic. A search box
+ * showing a superset is a list with extra rows in it, and a reader can see them. A lens showing a
+ * superset is a *number* — the rollup and every group total are aggregates over the whole match
+ * set, not over the visible rows — and a wrong number is the one thing on that page nobody can
+ * see through. So this says the clause was not applied, and says which parts of the answer are
+ * therefore a superset, in that order.
  */
-export const FACET_INHERITANCE_NOT_LIVE =
-  'Facet search matches facets authored directly on a node. Inheritance is M2, so a node does ' +
-  'not yet match a facet set on one of its ancestors — these results are the tagged nodes only.';
-
-export function usesFacetFilter(query: Query): boolean {
-  return queryContains(query, (node) => node.op === 'field' && node.field === 'facet');
+export function describeEvaluatedUnsupported(unsupported: readonly string[]): string[] {
+  return unsupported.map((source) => {
+    const shown = source.trim() === '' ? 'Part of this query' : `\`${source}\``;
+    return `${shown} could not be evaluated and was NOT applied. The rows below, the counts above them, and every group total describe a superset of what this lens asks for.`;
+  });
 }
 
 /**

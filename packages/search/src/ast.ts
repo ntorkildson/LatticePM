@@ -36,7 +36,26 @@ export type FieldName =
   | 'pm'
   | 'class'
   | 'date'
-  | 'has';
+  | 'has'
+  /**
+   * `lens:<ref>` — "matches this lens's own query".
+   *
+   * THE VALUE IS A REFERENCE, NOT A PREDICATE, and that is the whole design decision. Resolving
+   * `lens:Lens.UI` into the query it stands for needs a row from the database, and the parser is
+   * pure and synchronous by construction — it runs on every keystroke in the search box, in the
+   * browser, with no connection to anything. Inlining the referenced query at parse time was the
+   * obvious alternative and it was rejected twice over: it would make `parseQuery` async and
+   * fallible for I/O reasons, and it would mean the AST a lens stores in `lens.compiled` had a
+   * snapshot of another lens frozen into it, so editing the referenced lens would silently stop
+   * changing the referring one.
+   *
+   * So the parser emits this term and the EVALUATOR expands it — `evaluateLens` in
+   * `@lattice/core` resolves the ref, splices in that lens's compiled AST, and bounds the
+   * recursion so a cycle is a named error rather than a hang. A provider that meets an
+   * unexpanded `lens` term declares it unsupported; neither the SQL planner nor the client-side
+   * matcher may guess at it, because guessing here means confidently returning the wrong rows.
+   */
+  | 'lens';
 
 /**
  * How a field filter compares.
@@ -136,6 +155,7 @@ const FIELD_SYNTAX: Partial<Record<FieldName, string>> = {
   pm: 'pm',
   has: 'has',
   class: 'is',
+  lens: 'lens',
 };
 
 function quoteIfNeeded(value: string): string {
