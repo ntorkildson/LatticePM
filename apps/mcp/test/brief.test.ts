@@ -63,9 +63,8 @@ describe('node_brief', () => {
     // Assignee as a handle, not a UUID.
     expect(brief.assignee).toEqual({ handle: 'dana', name: 'Dana', kind: 'human' });
 
-    // Facets, direct only — and since M4 that is a known gap rather than the whole truth, because
-    // inherited values are real and `facet:` matches them. See the header of `packages/core/src/brief.ts`.
-    expect(brief.facets).toEqual({ direct: { milestone: ['vertical-slice'], system: ['ui'] } });
+    // Facets: the EFFECTIVE set, which on this node happens to be what it authored.
+    expect(brief.facets).toEqual({ resolved: { milestone: ['vertical-slice'], system: ['ui'] } });
 
     // Children, summarised by category, with the notable ones named worst-news-first.
     const children = brief.children as Record<string, unknown>;
@@ -132,6 +131,20 @@ describe('node_brief', () => {
     expect(brief).not.toHaveProperty('blockers');
     expect(brief).not.toHaveProperty('assignee');
     expect(brief.state).toMatchObject({ key: 'idea', category: 'open' });
+  });
+
+  it('reports a facet its ancestor authored, so it agrees with the search that found it', async () => {
+    // `Game.Inventory.UI.DragDrop` authors nothing. `facet:system=ui` returns it anyway, because
+    // its parent is tagged and inheritance is real (migration 0007) — so a brief that listed only
+    // authored rows told an agent this node had no facets immediately after a search told it the
+    // opposite. That disagreement is the whole reason `facets` reports the resolved set.
+    const result = await client.callTool({
+      name: 'node_brief',
+      arguments: { node: 'Game.Inventory.UI.DragDrop' },
+    });
+    const brief = resultJson(result);
+
+    expect(brief.facets).toEqual({ resolved: { milestone: ['vertical-slice'], system: ['ui'] } });
   });
 
   it('stays small enough that an agent can afford to read it every time', async () => {

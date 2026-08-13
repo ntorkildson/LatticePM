@@ -157,6 +157,26 @@ always the highest. For `area(+art) → feature(−art) → task(+art) → subta
 `subtask` is the task: pointing at the area would send somebody to a decision that was overruled
 two levels above them.
 
+### `NodeBrief.facets` is the resolved set, under `resolved` (M4)
+
+The key was `direct` and carried the rows authored on the node. It is now `resolved` and carries
+`node.facets_resolved` — the effective set, inherited values included, which is the column `facet:`
+matches on every other surface. That rename is a **breaking wire change** and it is deliberate: the
+old name would have been a silent change of meaning, and the failure it fixes is an agent finding a
+node with `facet:discipline=art` and then reading a brief for it that lists no facets at all. The
+brief is §8.4's orienting read, so it is the worst place in the system for that disagreement.
+
+One key rather than two. Keeping `direct` and adding `inherited` beside it was the obvious
+alternative and it is the wrong trade for a compact read: anyone who cares that a value is
+inherited immediately wants to know *from where*, and a bare `inherited` key gives the vocabulary
+without the answer. `GET /nodes/:ref/facets` answers the whole question — one tagged list, `origin`
+on every entry, the nearest authoring ancestor in `source` — so the brief reports what applies and
+provenance is one route away, the same split `decisions` and `related` already make.
+
+`negated` is unchanged and stays, because it is not derivable from `resolved`. A negation is an
+absence somebody authored on purpose, and reading the effective set cannot tell you the difference
+between "nobody ever tagged this" and "this subtree opted out".
+
 ### `NodeBrief.related` lists the edges `relatedCounts` only counted (M4)
 
 `relatedCounts` has always said "two `relates-to`, one `implements`" and never said *what*, so

@@ -502,3 +502,70 @@ describe('listFacets', () => {
     expect(await h.service.listFacets(h.nate, { id: node.node.id })).toEqual([]);
   });
 });
+
+/**
+ * The brief agrees with the search that found the node (§8.4).
+ *
+ * This is the invariant, not an incidental field check: `facet:discipline=art` matches on
+ * `node.facets_resolved`, so an agent that finds a node that way and then orients on its brief has
+ * to see the facet it searched for. The brief reported authored rows only until this was fixed,
+ * which made the two surfaces disagree about what a facet means on exactly the read an agent makes
+ * before every action.
+ */
+describe('the brief’s facets', () => {
+  it('reports a facet authored on an ancestor, not just the rows on this node', async () => {
+    const game = await h.service.createNode(h.nate, { title: 'Game', kind: 'area' });
+    const ui = await h.service.createNode(h.nate, {
+      parent: { id: game.node.id },
+      title: 'UI',
+      kind: 'feature',
+    });
+    const hud = await h.service.createNode(h.nate, {
+      parent: { id: ui.node.id },
+      title: 'HUD',
+      kind: 'task',
+    });
+
+    await h.service.setFacet(h.nate, {
+      node: { id: game.node.id },
+      key: 'discipline',
+      value: 'art',
+    });
+    await h.service.setFacet(h.nate, { node: { id: hud.node.id }, key: 'platform', value: 'pc' });
+
+    // Two levels below the authoring node, and with a facet of its own: both are here, in one
+    // set, because "what applies to this node" is one question.
+    const brief = await h.service.getNodeBrief(h.nate, { id: hud.node.id });
+    expect(brief.facets.resolved).toEqual({ discipline: ['art'], platform: ['pc'] });
+    expect(brief.facets.negated).toEqual({});
+
+    // And it is the same set the search index matches — read off the row, not recomputed here.
+    expect(brief.facets.resolved).toEqual(brief.node.facetsResolved);
+  });
+
+  it('keeps a negation visible, because the effective set cannot show an absence', async () => {
+    const game = await h.service.createNode(h.nate, { title: 'Game', kind: 'area' });
+    const ui = await h.service.createNode(h.nate, {
+      parent: { id: game.node.id },
+      title: 'UI',
+      kind: 'feature',
+    });
+    await h.service.setFacet(h.nate, {
+      node: { id: game.node.id },
+      key: 'discipline',
+      value: 'art',
+    });
+    await h.service.setFacet(h.nate, {
+      node: { id: ui.node.id },
+      key: 'discipline',
+      value: 'art',
+      negated: true,
+    });
+
+    const brief = await h.service.getNodeBrief(h.nate, { id: ui.node.id });
+    // `resolved` is empty — correctly, the value does not apply — and the only way to know that
+    // somebody decided that on purpose rather than never tagging the ancestor is `negated`.
+    expect(brief.facets.resolved).toEqual({});
+    expect(brief.facets.negated).toEqual({ discipline: ['art'] });
+  });
+});

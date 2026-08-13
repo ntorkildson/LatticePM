@@ -321,13 +321,14 @@ export const nodeBriefWireSchema = z.object({
   requestedPath: pathSchema.nullable(),
   facets: z.object({
     /**
-     * Authored on this node only, and NOT the effective set.
+     * Every facet that applies to this node, inherited values included.
      *
-     * Inherited values became real in M4 and are not carried here — see the header of
-     * `packages/core/src/brief.ts`. `GET /nodes/:ref/facets` is the call that answers "what
-     * applies to this node", with an `origin` on every entry.
+     * `node.facets_resolved` verbatim — the column `facet:` matches — so a brief cannot disagree
+     * with the search that found the node. This key was `direct` and carried authored rows only;
+     * see the header of `packages/core/src/brief.ts` for why it is one key rather than two, and
+     * why provenance stays on `GET /nodes/:ref/facets` where every entry names its `source`.
      */
-    direct: z.record(z.array(z.string())),
+    resolved: z.record(z.array(z.string())),
     /** Explicit "this node does not carry the value an ancestor set". Usually empty. */
     negated: z.record(z.array(z.string())),
   }),
@@ -392,7 +393,7 @@ export function encodeNodeBrief(brief: {
   parent: z.infer<typeof briefNodeRefSchema> | null;
   viaAlias: boolean;
   requestedPath: string | null;
-  facets: { direct: Record<string, string[]>; negated: Record<string, string[]> };
+  facets: { resolved: Record<string, string[]>; negated: Record<string, string[]> };
   children: {
     count: number;
     byCategory: z.infer<typeof stateRollupSchema>;

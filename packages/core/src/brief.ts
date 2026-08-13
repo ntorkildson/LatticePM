@@ -28,13 +28,28 @@ import { resolveNodeRef } from './nodes.js';
  * `getChannelDigest` — because folding an unbounded, opt-in firehose into the one call an agent
  * makes to orient is how a brief stops being cheap.
  *
- * Still absent, and since M4 this is a **gap rather than a deferral**: `facets.direct` is the rows
- * authored on this node, and inherited values are now real — migration 0007 resolves them into
- * `node.facets_resolved`, which is what `facet:` matches on every surface. So an agent can find a
- * node with `facet:discipline=art` and then read a brief for it that lists no facets at all, which
- * is exactly the one-filter-two-meanings disagreement the rest of M4 exists to end. The fix is an
- * `inherited` key populated from `node.facets_resolved` minus `direct`; it changes the wire shape,
- * so it is written down rather than smuggled in. Listed as a rough edge in `milestone-4.md`.
+ * **`facets.resolved` is the effective set, and that is a correction.** Through most of M4 this key
+ * was `direct` — the rows authored on this node — which was right while inheritance did not exist
+ * and wrong the moment migration 0007 made `node.facets_resolved` real. An agent could find a node
+ * with `facet:discipline=art` and then read a brief for it that listed no facets at all: the
+ * one-filter-two-meanings disagreement the rest of M4 exists to end, sitting on §8.4's orienting
+ * read, which is the worst place for it. It now reads `node.facets_resolved`, the same column
+ * `facet:` matches on every other surface, so the brief cannot disagree with the search that found
+ * the node.
+ *
+ * **Two keys and not three**, which was the call to make here. The obvious alternative was to keep
+ * `direct` and add `inherited` beside it, and it is the wrong trade for this read. Somebody who
+ * cares that a value is inherited immediately wants to know *from where* — the only useful thing
+ * to do with "inherited" is go and look at where the decision was made — so a bare `inherited` key
+ * hands over the vocabulary without the answer, widening every brief and still costing the caller
+ * the second request. `GET /nodes/:ref/facets` answers the whole question in one call: one tagged
+ * list, `origin` on every entry, and the nearest authoring ancestor in `source`. So the brief
+ * reports what applies, the way it reports a state rollup rather than the states, and provenance is
+ * a route away — the same split `decisions` and `related` already make.
+ *
+ * `negated` stays, because it is not derivable from `resolved`. It is an absence this node authored
+ * on purpose, it is empty on almost every node, and it is the one thing about a node's facets that
+ * reading the effective set cannot tell you.
  *
  * Everything here is shaped, counted, or capped.
  */
@@ -135,8 +150,13 @@ export interface NodeBrief {
   viaAlias: boolean;
   requestedPath: string | null;
   facets: {
-    /** `{ system: ['ui'] }`. Authored on this node only — inherited values are not here yet. */
-    direct: Record<string, string[]>;
+    /**
+     * `{ system: ['ui'] }`: every facet that applies here, inherited values included.
+     *
+     * `node.facets_resolved` verbatim — the column `facet:` matches — so this agrees with the
+     * search that found the node. Which ancestor a value came from is `GET /nodes/:ref/facets`.
+     */
+    resolved: Record<string, string[]>;
     /** Explicit "this node does not carry the value an ancestor set". Usually empty. */
     negated: Record<string, string[]>;
   };
@@ -327,18 +347,20 @@ export async function getNodeBrief(
   }
 
   // --- facets --------------------------------------------------------------
-  const facetRows = await exec
-    .select({ key: nodeFacet.key, value: nodeFacet.value, negated: nodeFacet.negated })
+  // The effective set is already on the row: `node.facets_resolved` is trigger-maintained by
+  // migration 0007 and its arrays are sorted and deduplicated in SQL, so it is read verbatim
+  // rather than aggregated here — exactly as `corpus.ts` and the search planner read it. Only
+  // the negations still need `node_facet`, because a negation is an authored row that resolution
+  // subtracts and therefore cannot appear in the column it subtracted from.
+  const negatedRows = await exec
+    .select({ key: nodeFacet.key, value: nodeFacet.value })
     .from(nodeFacet)
-    .where(eq(nodeFacet.nodeId, target.id))
+    .where(and(eq(nodeFacet.nodeId, target.id), eq(nodeFacet.negated, true)))
     .orderBy(asc(nodeFacet.key), asc(nodeFacet.value));
 
-  const direct: Record<string, string[]> = {};
+  const resolvedFacets: Record<string, string[]> = target.facetsResolved;
   const negated: Record<string, string[]> = {};
-  for (const row of facetRows) {
-    const bucket = row.negated ? negated : direct;
-    (bucket[row.key] ??= []).push(row.value);
-  }
+  for (const row of negatedRows) (negated[row.key] ??= []).push(row.value);
 
   // --- children ------------------------------------------------------------
   const childCategoryRows = await exec.execute<{
@@ -587,7 +609,7 @@ export async function getNodeBrief(
     parent,
     viaAlias: resolved.viaAlias,
     requestedPath: resolved.requestedPath,
-    facets: { direct, negated },
+    facets: { resolved: resolvedFacets, negated },
     children: {
       count: childrenByCategory.total,
       byCategory: childrenByCategory,

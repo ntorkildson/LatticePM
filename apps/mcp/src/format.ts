@@ -262,8 +262,11 @@ const CATEGORY_ORDER: readonly StateCategory[] = ['blocked', 'active', 'open', '
  */
 export function encodeBrief(brief: NodeBrief): Record<string, unknown> {
   const node = brief.node;
+  // `resolved`, not the authored rows: an agent that found this node with `facet:discipline=art`
+  // has to see that facet here, and until this read `node.facets_resolved` it did not. Both keys
+  // are omitted when empty, which is why a leaf with no facets says the word `facets` nowhere.
   const facets: Record<string, unknown> = {};
-  if (Object.keys(brief.facets.direct).length > 0) facets.direct = brief.facets.direct;
+  if (Object.keys(brief.facets.resolved).length > 0) facets.resolved = brief.facets.resolved;
   if (Object.keys(brief.facets.negated).length > 0) facets.negated = brief.facets.negated;
 
   const children: Record<string, unknown> = {};
