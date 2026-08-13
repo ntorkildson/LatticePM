@@ -12,6 +12,7 @@ import type { QueryParser, SearchEngine } from './search/seam.js';
 import { registerChangelogTool } from './tools/changelog.js';
 import { registerChatTools } from './tools/chat.js';
 import { registerEdgeTools } from './tools/edges.js';
+import { registerLensTools } from './tools/lenses.js';
 import { registerNodeTools } from './tools/node.js';
 import { registerNodeWriteTools } from './tools/node-write.js';
 import { registerProposalTools } from './tools/proposals.js';
@@ -141,6 +142,7 @@ export function createMcpServer(options: CreateMcpServerOptions): LatticeMcpServ
   registerNodeTools(server, deps);
   registerNodeWriteTools(server, deps);
   registerEdgeTools(server, deps);
+  registerLensTools(server, deps);
   registerChatTools(server, deps);
   registerProposalTools(server, deps);
   registerSearchTool(server, deps);
