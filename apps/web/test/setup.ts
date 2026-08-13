@@ -19,8 +19,19 @@ afterEach(() => {
 const TREE_HEIGHT = 600;
 const TREE_WIDTH = 400;
 
+/**
+ * Which elements pretend to have a size.
+ *
+ * Two of them now: the tree and the lens result list, the app's two virtualised scrollers. Each
+ * is matched by its own markup rather than by a test-only hook, so a component that stopped being
+ * the scroll container would stop being sized here as well — and fail loudly rather than quietly
+ * measure the wrong box.
+ */
 function isScroller(element: Element): boolean {
-  return element.getAttribute('role') === 'tree';
+  return (
+    element.getAttribute('role') === 'tree' ||
+    element.getAttribute('data-testid') === 'lens-results'
+  );
 }
 
 for (const [property, value] of [

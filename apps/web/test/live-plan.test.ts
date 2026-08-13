@@ -18,6 +18,9 @@ describe('planInvalidation', () => {
       { kind: 'children', nodeId: 'p' },
       { kind: 'node', nodeId: 'n1' },
       { kind: 'events', nodeId: 'n1' },
+      // A node created anywhere can join a lens's match set. `live-plan.ts` says why this is
+      // one broad entry rather than a per-lens one.
+      { kind: 'lensResults' },
     ]);
   });
 
@@ -262,5 +265,82 @@ describe('planInvalidation, chat', () => {
     const single = planInvalidation(event('message.deleted', {}), unknownParent);
     expect(single.filter((item) => item.kind === 'digests')).toHaveLength(1);
     expect(plan.length).toBeGreaterThan(0);
+  });
+});
+
+/**
+ * Lenses.
+ *
+ * The two new kinds, and the one broad entry they share with half the rest of the log. The claim
+ * worth pinning is not that `lens.updated` refreshes the lens — it is that a state change on a
+ * node in a completely different branch refreshes the RESULTS, because that is the invalidation
+ * whose absence would be invisible: the list would look right and the rollup above it would be
+ * a stale number.
+ */
+describe('planInvalidation, lenses', () => {
+  it('refreshes the lens itself and the sidebar when one is created', () => {
+    const plan = planInvalidation(
+      event('lens.created', { path: 'Lens.UI', query: 'facet:discipline=ui' }),
+      unknownParent,
+    );
+    expect(plan).toContainEqual({ kind: 'lens', nodeId: 'n1' });
+    expect(plan).toContainEqual({ kind: 'lenses' });
+  });
+
+  it('re-runs the results when the query behind them changes', () => {
+    const plan = planInvalidation(
+      event('lens.updated', { query: 'is:blocked', from_query: 'is:live' }),
+      unknownParent,
+    );
+    expect(plan).toContainEqual({ kind: 'lens', nodeId: 'n1' });
+    expect(plan).toContainEqual({ kind: 'lensResults' });
+  });
+
+  it('re-runs the results when a node anywhere changes state, moves category, or is tagged', () => {
+    for (const kind of ['state.changed', 'node.updated', 'facet.set', 'facet.removed']) {
+      expect(planInvalidation(event(kind, {}), unknownParent)).toContainEqual({
+        kind: 'lensResults',
+      });
+    }
+  });
+
+  it('re-runs the results when a node joins or leaves the tree', () => {
+    expect(
+      planInvalidation(event('node.created', { parent_id: 'p' }), unknownParent),
+    ).toContainEqual({ kind: 'lensResults' });
+    expect(planInvalidation(event('node.archived', {}), unknownParent)).toContainEqual({
+      kind: 'lensResults',
+    });
+  });
+
+  it('re-runs the results when an edge changes, because a lens row carries its own edges', () => {
+    expect(
+      planInvalidation(event('edge.created', { src_id: 'a', dst_id: 'b' }), unknownParent),
+    ).toContainEqual({ kind: 'lensResults' });
+  });
+
+  it('leaves a message alone: talking about work does not change what matches', () => {
+    expect(planInvalidation(event('message.posted', {}), unknownParent)).not.toContainEqual({
+      kind: 'lensResults',
+    });
+  });
+});
+
+/**
+ * Facets, after 0007.
+ *
+ * The event names one node; the change reaches its whole subtree. This planner has no ancestry,
+ * so the only honest answer is broad — and the narrow one it replaced was a real bug: a task's
+ * panel left open while somebody tagged its area went on showing the facets it had before, with
+ * nothing to say it was stale.
+ */
+describe('planInvalidation, facets', () => {
+  it('refreshes every open facet panel, not only the tagged node’s', () => {
+    for (const kind of ['facet.set', 'facet.removed']) {
+      const plan = planInvalidation(event(kind, { key: 'discipline', value: 'ui' }), unknownParent);
+      expect(plan).toContainEqual({ kind: 'facets' });
+      // Not keyed by node — a descendant's panel is the one most likely to be wrong.
+      expect(plan).not.toContainEqual({ kind: 'facets', nodeId: 'n1' });
+    }
   });
 });
