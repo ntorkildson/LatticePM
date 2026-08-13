@@ -144,7 +144,22 @@ export function NodePage({
       </header>
 
       {face === 'lens' ? (
-        <LensView node={node} />
+        /*
+          The proposal panel is drawn above the results too, not only on the conversation face.
+
+          An agent's `DELETE /lenses/:ref` is gated and becomes a proposal on the lens node — and a
+          lens OPENS on its results, so leaving the panel on the other face meant the one thing
+          waiting on the reader was on the one page they had no reason to open. The wrapper is
+          `empty:hidden` rather than conditional, because `ProposalPanel` already returns null when
+          nothing is pending: without it an empty div would cost every lens a strip of padding to
+          say nothing, and with it the ordinary case renders exactly what it rendered before.
+        */
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div className="shrink-0 px-6 pt-4 empty:hidden">
+            <ProposalPanel node={node} />
+          </div>
+          <LensView node={node} />
+        </div>
       ) : (
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-6 overflow-hidden p-6 lg:grid-cols-[minmax(0,1fr)_320px]">
           <div className="flex min-h-0 min-w-0 flex-col gap-4">

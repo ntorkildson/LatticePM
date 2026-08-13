@@ -8,6 +8,7 @@ import type {
   LensEvaluation,
   LensRow,
   Node,
+  Proposal,
   StateRollup,
   Workflow,
 } from '@lattice/schema';
@@ -226,7 +227,12 @@ interface Stubs {
 }
 
 function stub(
-  overrides: { lens?: Partial<Lens>; evaluation?: Partial<LensEvaluation>; lenses?: Lens[] } = {},
+  overrides: {
+    lens?: Partial<Lens>;
+    evaluation?: Partial<LensEvaluation>;
+    lenses?: Lens[];
+    proposals?: Proposal[];
+  } = {},
 ): Stubs {
   const lens: Lens = { ...LENS, ...overrides.lens };
   const evaluate = vi.fn().mockResolvedValue(evaluation(overrides.evaluation));
@@ -260,7 +266,7 @@ function stub(
     },
     events: { list: () => Promise.resolve({ events: [], nextCursor: null }) },
     principals: { list: () => Promise.resolve([]) },
-    proposals: { list: () => Promise.resolve([]) },
+    proposals: { list: () => Promise.resolve(overrides.proposals ?? []) },
     chat: {
       messages: () => Promise.resolve({ messages: [], nextCursor: null, hasMore: false }),
       decisions: () => Promise.resolve({ decisions: [], nextCursor: null, hasMore: false }),
@@ -300,6 +306,49 @@ describe('the lens view', () => {
     );
     expect(await screen.findByTestId('channel')).toBeInTheDocument();
     expect(screen.queryByTestId('lens-view')).not.toBeInTheDocument();
+  });
+
+  /**
+   * A lens is a node, so an agent's `DELETE /lenses/:ref` is gated into a proposal on it (§8.5).
+   *
+   * The panel used to be drawn on the conversation face only — and a lens opens on its results, so
+   * the one thing on the page waiting for a decision sat on the one face nobody had a reason to
+   * open. Both faces draw it now, and it still renders nothing when nothing is pending.
+   */
+  it('draws a pending proposal above the results, not only on the conversation face', async () => {
+    const pending: Proposal = {
+      id: fixtureId('prop'),
+      nodeId: LENS_NODE.id,
+      operation: 'deleteLens',
+      params: { lens: { id: LENS_NODE.id } },
+      status: 'pending',
+      proposedBy: fixtureId('mcp-agent'),
+      createdAt: new Date('2026-08-10T09:00:00Z'),
+      targetPath: LENS_NODE.path,
+      targetArchived: false,
+      decidedBy: null,
+      decidedAt: null,
+      decisionNote: null,
+      appliedAt: null,
+      result: null,
+      error: null,
+      messageId: null,
+      summary: 'delete the lens ‘Lens.UI’',
+    };
+
+    render({ proposals: [pending] });
+
+    const panel = await screen.findByTestId('proposal-panel');
+    expect(panel).toHaveTextContent('delete the lens ‘Lens.UI’');
+    // Above the results, and the results are still there — this is an addition to the face, not a
+    // replacement for it.
+    expect(screen.getByTestId('lens-view')).toBeInTheDocument();
+  });
+
+  it('costs a lens with nothing pending no chrome at all', async () => {
+    render();
+    expect(await screen.findByTestId('lens-view')).toBeInTheDocument();
+    expect(screen.queryByTestId('proposal-panel')).not.toBeInTheDocument();
   });
 
   it('counts the whole match set by category, and draws blocked even at zero', async () => {

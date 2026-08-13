@@ -162,6 +162,17 @@ by `apps/server/test/search.test.ts`, which also proves the delta path: one `fac
 produces an upsert for every descendant whose resolved set changed, and a client that applies
 those deltas lands on the same corpus as a fresh snapshot.
 
+"Every surface" includes the brief, and that took a correction late in the milestone.
+`NodeBrief.facets` carried `direct` — the rows authored on the node — which was right until
+inheritance existed and wrong the moment it did: an agent could find a node with
+`facet:discipline=art` and then read a brief for it that listed no facets at all, on §8.4's
+orienting read. The key is now `resolved` and reads `node.facets_resolved`, so the brief cannot
+disagree with the search that found the node. It is one key and not three: provenance needs the
+ancestor, not just the word "inherited", and `GET /nodes/:ref/facets` already answers that with
+`origin` and `source` on every entry. `negated` stays, because an absence somebody authored is not
+derivable from the effective set. The rename is a breaking wire change and is written up in
+[`api.md`](./api.md).
+
 ### 3. A lens is a node with a query, a path, and a conversation — **met**
 
 `POST /lenses` creates the node, its channel, its `lens` row, and its events in one transaction;
@@ -169,6 +180,12 @@ those deltas lands on the same corpus as a fresh snapshot.
 survives it. The browser test types a query in ⌘K, presses ⌘↵, and asserts that what comes back is
 a node — it has a path, it appears in the tree, and one click from its results is a channel that
 takes a message.
+
+Being a node also means an agent's `DELETE /lenses/:ref` is gated and becomes a proposal, so the
+proposal panel is drawn above the results as well as on the conversation face. A lens opens on its
+results; drawing the panel only on the other face put the one thing waiting on the reader on the
+one page they had no reason to open. It renders nothing when nothing is pending, so no lens that
+has no proposal looks any different.
 
 ### 4. A lens answers across every branch, with counts over the whole set — **met**
 
@@ -185,6 +202,19 @@ changes — the test that pins why expansion happens at evaluation rather than a
 lens page shows the expanded query in its `ran:` line, and the ⌘K palette shows the same term as
 `unsupported`, which is the contrast: the same string, answered where the row is one join away and
 declared where it is not.
+
+Declaring it has to survive a `-`, and it did not. An unsupported clause compiles to "matches
+everything" so results stay a superset, and the enclosing `not` then inverted that to "matches
+nothing" — so `-lens:Lens.UI` returned zero nodes beside a palette note saying the clause had not
+been applied, which is the worst pairing available: a confident empty answer next to an admission
+that it could not be computed. The matcher's `not` now passes its child through whenever compiling
+it declared anything, and the declaration still propagates. It is the subtree and not just a bare
+child, because `NOT (unsupported ∧ supported)` collapses to `NOT supported`, which is *narrower*
+than the truth. This shape predated the milestone — `-has:blocker` and `-body:` had it since M1 —
+and `lens:` is what made it reachable in ordinary use; all three are pinned in
+`packages/search/test/local.test.ts`. The server-side evaluator never shared it: `planQuery` hands
+back a `not` whose child could not be planned as a residual, so the predicate stays `TRUE` and the
+clause is declared, which `packages/search/test/pg.test.ts` now asserts rather than assumes.
 
 ## Deliberately absent
 
@@ -213,31 +243,6 @@ declared where it is not.
   [`milestone-1.md`](./milestone-1.md).
 
 ## Known rough edges
-
-**A negated clause the browser index cannot evaluate returns nothing rather than everything.**
-`-lens:Lens.UI` typed in ⌘K matches zero nodes while the palette reports that the clause was not
-applied. The local matcher compiles an unsupported clause to "matches everything" and declares it,
-which is the right direction — and then the enclosing `-` inverts it to "matches nothing", which is
-the wrong one. This is the shape `-has:blocker` and `-body:` have had since M1 and `lens:` inherits
-it; the server-side lens evaluator does not share it, because there an unpushable clause is dropped
-from the predicate rather than negated. The fix is for the matcher's `not` to pass an unsupported
-child through instead of inverting it.
-
-**`node_brief` is the one surface that still reports authored facets only.** `NodeBrief.facets`
-carries `direct` and `negated`, read from `node_facet`, and it was correct while inheritance did
-not exist. It is not correct now: an agent can find a node with `facet:discipline=art` and then
-read a brief for it that lists no facets at all, which is exactly the one-filter-two-meanings
-disagreement the rest of this milestone exists to end — on §8.4's orienting read, which is the
-worst place for it. `GET /nodes/:ref/facets` answers the question properly and the web uses it, so
-nothing a person sees is wrong. The fix is an `inherited` key populated from `facets_resolved`
-minus `direct`; it changes the wire shape, so it was written down rather than slipped in at the end
-of a milestone.
-
-**A proposal on a lens is not visible from the lens's own default face.** An agent's
-`DELETE /lenses/:ref` becomes a proposal, correctly — but a lens opens on its results, and the
-proposal panel is only drawn on the conversation face. The pending badge still rolls up through the
-tree, so nothing is lost, and the panel renders nothing when nothing is pending, so drawing it
-above the results too would cost nothing. It should be.
 
 **A lens over a large tree pays a sort.** `node.updated_at` has no index, and the page query orders
 by `(updated_at DESC, id DESC)`. Fine at studio scale; that pair is the index if it ever is not.
