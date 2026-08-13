@@ -311,6 +311,25 @@ export const FILTERS: readonly FilterSpec[] = [
         : ok({ op: 'field', field: 'objective', cmp: 'contains', value }),
   },
   {
+    name: 'lens',
+    summary:
+      'Everything a saved lens matches. The lens is named by path or UUID, and its query is expanded where this term sits, so `lens:Lens.UI is:blocked` is the lens narrowed rather than re-typed.',
+    example: 'lens:Lens.UI',
+    /**
+     * The value is carried through unresolved, on purpose.
+     *
+     * Resolving a lens reference needs a database row and this table is a table of *pure*
+     * functions — it runs in the browser on every keystroke. See the `lens` entry in
+     * `FieldName` (`ast.ts`) for the full reasoning and for who does the expanding. What matters
+     * here is only that the syntax is validated: an empty ref is a diagnostic, and everything
+     * else is somebody else's lookup.
+     */
+    build: (value, ctx) =>
+      value.length === 0
+        ? fail(emptyValue('lens', ctx))
+        : ok({ op: 'field', field: 'lens', cmp: 'eq', value }),
+  },
+  {
     name: 'before',
     summary: 'Last activity strictly before a date.',
     example: 'before:2026-07-01',

@@ -273,6 +273,25 @@ describe('clauses this provider cannot answer', () => {
     expect(results.map((result) => result.path)).toEqual(['Tech.Notes']);
   });
 
+  /**
+   * `lens:` is the clause that must never turn a keystroke into a round trip (M4).
+   *
+   * The in-memory index has no connection to anything, so it declares the clause and passes it
+   * through — a superset, plus a note the palette renders — rather than fetching the lens or
+   * matching on the reference as text. Both alternatives are worse: one is slow on every
+   * keystroke, the other is confidently wrong.
+   */
+  it('declares a lens: reference rather than fetching or guessing', () => {
+    const { results, unsupported } = provider.querySync(
+      parseQueryStrict('in:Game.Inventory lens:Lens.UI'),
+      { now: NOW },
+    );
+    expect(unsupported).toEqual([{ op: 'field', field: 'lens', cmp: 'eq', value: 'Lens.UI' }]);
+    // A superset of the answer, never an empty list dressed up as one.
+    expect(results.length).toBeGreaterThan(0);
+    expect(pathSet('in:Game.Inventory')).toEqual(new Set(results.map((r) => r.path)));
+  });
+
   it('treats message-only clauses as false for nodes rather than unsupported', () => {
     expect(pathSet('is:system')).toEqual(new Set());
     expect(pathSet('has:decision')).toEqual(new Set());

@@ -40,6 +40,15 @@ import {
   type MessageReference,
   type OutboundReference,
 } from './message.js';
+import {
+  formatLensGroupBy,
+  lensEvaluationSchema,
+  lensGroupByExprSchema,
+  lensRowSchema,
+  parseLensGroupBy,
+  type Lens,
+  type LensEvaluation,
+} from './lens.js';
 import { cursorPageFields } from './page.js';
 import { proposalSchema, type Proposal } from './proposal.js';
 import { apiTokenSchema, issueTokenScopeInputSchema, type ApiToken } from './token.js';
@@ -260,6 +269,19 @@ export const briefEdgeRefWireSchema = briefNodeRefSchema.extend({
 });
 
 /**
+ * A non-`blocks` edge, with the two fields that make it renderable.
+ *
+ * `kind` is open text rather than `edgeKindSchema` for the same reason `event.kind` is: a plugin
+ * will add one, and a client that 500s on an edge kind it has not heard of is a client that
+ * breaks when somebody installs something.
+ */
+export const briefRelatedEdgeWireSchema = briefEdgeRefWireSchema.extend({
+  kind: z.string().min(1),
+  /** From this node's point of view: `out` means this node is the edge's source. */
+  direction: z.enum(['in', 'out']),
+});
+
+/**
  * A pinned Decision, as the brief carries it.
  *
  * Not a `Message`. The brief is the one read an agent is expected to make before every action,
@@ -317,8 +339,16 @@ export const nodeBriefWireSchema = z.object({
   resolvedBlockers: z.number().int().min(0),
   /** Outgoing `blocks` edges: what this node is holding up. */
   blocking: z.array(briefEdgeRefWireSchema),
-  /** Non-`blocks` edges, counted by kind. */
+  /** Non-`blocks` edges, counted by kind. The whole truth, however many there are. */
   relatedCounts: z.record(z.number().int().min(0)),
+  /**
+   * The same edges, listed and capped.
+   *
+   * `relatedCounts` stays authoritative; this is its renderable prefix, so a client can draw a
+   * node's links without a request per node while a node with forty `references` still reports
+   * forty. Added in M4 alongside lenses, which surface the same shape per result row.
+   */
+  related: z.array(briefRelatedEdgeWireSchema),
   /**
    * Pinned Decisions on this node's channel, most recently decided first, capped.
    *
@@ -367,6 +397,7 @@ export function encodeNodeBrief(brief: {
   resolvedBlockers: number;
   blocking: z.infer<typeof briefEdgeRefWireSchema>[];
   relatedCounts: Record<string, number>;
+  related: z.infer<typeof briefRelatedEdgeWireSchema>[];
   decisions: {
     messageId: string;
     decidedBy: string | null;
@@ -963,6 +994,90 @@ export const readReceiptWireSchema = z.object({
 export type ReadReceiptWire = z.infer<typeof readReceiptWireSchema>;
 
 // ---------------------------------------------------------------------------
+// Lenses
+// ---------------------------------------------------------------------------
+
+/**
+ * A lens on the wire.
+ *
+ * Two fields need a codec and the second one is the interesting one. `node` is a `Node`, so it
+ * carries `Date`s. `groupBy` is a discriminated union in the domain and the *expression* on the
+ * wire — `state`, `facet:discipline`, `path:2` — which is what the `lens.group_by` column holds
+ * and what the design doc writes in its worked example. Sending the union instead would put a
+ * second encoding of one value in front of every client, and the string is the form people type.
+ * `parseLensGroupBy` / `formatLensGroupBy` in `lens.ts` are the only door between the two.
+ *
+ * `compiled` is deliberately absent; see the header of `lens.ts`.
+ */
+export const lensWireSchema = z.object({
+  node: nodeWireSchema,
+  query: z.string().min(1),
+  groupBy: lensGroupByExprSchema.nullable(),
+  pinned: z.boolean(),
+});
+export type LensWire = z.infer<typeof lensWireSchema>;
+
+export function encodeLens(lens: Lens): LensWire {
+  return {
+    node: encodeNode(lens.node),
+    query: lens.query,
+    groupBy: lens.groupBy === null ? null : formatLensGroupBy(lens.groupBy),
+    pinned: lens.pinned,
+  };
+}
+
+export function decodeLens(wire: LensWire): Lens {
+  return {
+    node: decodeNode(wire.node),
+    query: wire.query,
+    // The refinement on `lensGroupByExprSchema` has already guaranteed this parses. The fallback
+    // is for a response that reached a client without validation, and it says "no grouping"
+    // rather than throwing halfway through decoding a page of lenses.
+    groupBy: wire.groupBy === null ? null : parseLensGroupBy(wire.groupBy),
+    pinned: wire.pinned,
+  };
+}
+
+export const createdLensWireSchema = z.object({
+  lens: lensWireSchema,
+  /** Always equal to `lens.node.id`; returned so a caller never has to know that. */
+  channelId: uuidSchema,
+  eventSeq: seqStringSchema,
+});
+export type CreatedLensWire = z.infer<typeof createdLensWireSchema>;
+
+export const updatedLensWireSchema = z.object({
+  lens: lensWireSchema,
+  eventSeq: seqStringSchema,
+});
+export type UpdatedLensWire = z.infer<typeof updatedLensWireSchema>;
+
+export const lensRowWireSchema = lensRowSchema.extend({ node: nodeWireSchema });
+export type LensRowWire = z.infer<typeof lensRowWireSchema>;
+
+export const lensEvaluationWireSchema = lensEvaluationSchema.extend({
+  lens: lensWireSchema.nullable(),
+  rows: z.array(lensRowWireSchema),
+});
+export type LensEvaluationWire = z.infer<typeof lensEvaluationWireSchema>;
+
+export function encodeLensEvaluation(evaluation: LensEvaluation): LensEvaluationWire {
+  return {
+    ...evaluation,
+    lens: evaluation.lens === null ? null : encodeLens(evaluation.lens),
+    rows: evaluation.rows.map((row) => ({ ...row, node: encodeNode(row.node) })),
+  };
+}
+
+export function decodeLensEvaluation(wire: LensEvaluationWire): LensEvaluation {
+  return {
+    ...wire,
+    lens: wire.lens === null ? null : decodeLens(wire.lens),
+    rows: wire.rows.map((row) => ({ ...row, node: decodeNode(row.node) })),
+  };
+}
+
+// ---------------------------------------------------------------------------
 // List envelopes
 // ---------------------------------------------------------------------------
 // Every list is an object with one named array, never a bare array. A top-level array has
@@ -1015,6 +1130,17 @@ export const unreadListWireSchema = z.object({ channels: z.array(channelUnreadWi
  */
 export const facetListWireSchema = z.object({ facets: z.array(resolvedFacetWireSchema) });
 export const edgeListWireSchema = z.object({ edges: z.array(edgeWireSchema) });
+
+/**
+ * `GET /lenses`.
+ *
+ * Unpaginated, and it is on the bounded side of the line `page.ts` draws: a lens is something a
+ * person wrote on purpose to name a concern, and a studio that has hundreds of them has a
+ * taxonomy problem rather than a pagination problem. The *results* of a lens are paginated, which
+ * is the list that actually grows without bound.
+ */
+export const lensListWireSchema = z.object({ lenses: z.array(lensWireSchema) });
+export type LensListWire = z.infer<typeof lensListWireSchema>;
 export const principalListWireSchema = z.object({ principals: z.array(principalWireSchema) });
 export const workflowListWireSchema = z.object({ workflows: z.array(workflowSchema) });
 export const nodeKindListWireSchema = z.object({ nodeKinds: z.array(nodeKindSchema) });

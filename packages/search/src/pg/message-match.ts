@@ -302,6 +302,15 @@ function matchField(
       pushFilter(components, `has ${query.value}`);
       return true;
     }
+
+    case 'lens':
+      // Unreachable in practice, and `false` rather than `true` deliberately. A `lens:` term is
+      // expanded before evaluation (see the `lens` entry in `FieldName`); one that survived to
+      // here was handed to the planner unexpanded, came back as a residual, and is now being
+      // re-checked against a message. There is nothing on a message to check it against, and a
+      // residual answering `true` would silently widen a query the SQL half had already declined
+      // to narrow.
+      return false;
   }
 }
 

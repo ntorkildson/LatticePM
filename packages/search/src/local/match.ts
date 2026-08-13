@@ -460,6 +460,25 @@ function compileField(
       // Message class. A node is neither a user message nor a system message.
       return FAIL;
 
+    case 'lens':
+      /**
+       * Declared, never guessed at — and this is the clause that keeps the box instant.
+       *
+       * Resolving `lens:Lens.UI` means reading a row, and this provider runs in a browser against
+       * an in-memory corpus with no connection to anything. The tempting alternatives are both
+       * wrong: fetching the lens would turn every keystroke of `lens:` into a round trip, which
+       * is exactly the latency this index exists to remove, and matching on the ref as text would
+       * return confidently wrong rows.
+       *
+       * So the clause is compiled to the shared `PASS` — no allocation, no work in `test`, one
+       * entry pushed onto `unsupported` at COMPILE time rather than per row — and the palette
+       * renders "this part of your query was not applied" beside a result list that is a superset
+       * rather than an answer. A caller that needs the real thing evaluates the lens server-side,
+       * where the row is one join away.
+       */
+      unsupported.push(query);
+      return PASS;
+
     case 'date': {
       const at = Date.parse(value);
       if (query.cmp === 'before') {

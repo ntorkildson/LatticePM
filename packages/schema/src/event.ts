@@ -63,6 +63,15 @@ export const EVENT_KINDS = [
   // without reading `api_token`, and never the plaintext or its hash.
   'token.issued',
   'token.revoked',
+  // --- M4: lenses (§4) ----------------------------------------------------
+  // `event.node_id` is the lens, which IS a node, so a subtree subscription already delivers
+  // these and a client watching a `Lens` branch needs no new fanout rule. `lens.created` is
+  // emitted BESIDE the `node.created` its own transaction writes rather than instead of it: the
+  // node event says a node appeared, and this one says what it asks. A changelog reader with
+  // only the first would know a lens exists and not what it is for, which is all of the
+  // interesting part.
+  'lens.created',
+  'lens.updated',
 ] as const;
 export const eventKindSchema = z.enum(EVENT_KINDS);
 export type EventKind = z.infer<typeof eventKindSchema>;
@@ -374,6 +383,31 @@ export const proposalFailedPayloadSchema = z.object({
 });
 export type ProposalFailedPayload = z.infer<typeof proposalFailedPayloadSchema>;
 
+// --- lenses (M4) ------------------------------------------------------------
+
+/**
+ * `lens.created`.
+ *
+ * The query travels as SOURCE, not as the compiled AST. A reader of the changelog is a human or
+ * an agent writing prose, and `facet:system=ui -state:dropped` is the sentence; the AST is an
+ * implementation detail of the planner and is recursive, which is exactly the shape §7.2 keeps
+ * out of every request and response schema.
+ */
+export const lensCreatedPayloadSchema = z.object({
+  path: pathSchema,
+  query: z.string().min(1),
+  /** The expression, or null for an ungrouped lens: `state`, `facet:discipline`, `path:2`. */
+  group_by: z.string().nullable(),
+  pinned: z.boolean(),
+});
+export type LensCreatedPayload = z.infer<typeof lensCreatedPayloadSchema>;
+
+/** `lens.updated`. Carries the previous query too: "what changed" is the reason to read this. */
+export const lensUpdatedPayloadSchema = lensCreatedPayloadSchema.extend({
+  from_query: z.string().min(1),
+});
+export type LensUpdatedPayload = z.infer<typeof lensUpdatedPayloadSchema>;
+
 /**
  * Kind to payload, for the kinds that have one.
  *
@@ -405,6 +439,8 @@ export const M2_EVENT_PAYLOAD_SCHEMAS = {
   'proposal.withdrawn': proposalWithdrawnPayloadSchema,
   'proposal.applied': proposalAppliedPayloadSchema,
   'proposal.failed': proposalFailedPayloadSchema,
+  'lens.created': lensCreatedPayloadSchema,
+  'lens.updated': lensUpdatedPayloadSchema,
 } as const satisfies Partial<Record<EventKind, z.ZodTypeAny>>;
 
 export const listEventsOptionsSchema = z.object({

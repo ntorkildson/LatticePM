@@ -6,6 +6,7 @@ import { ProviderReadOnlyError, type ResultBatch, type SearchResult } from '../s
 import { compareResults } from '../src/rank.js';
 import { SearchService } from '../src/merge.js';
 import { LocalNodeProvider } from '../src/local/provider.js';
+import { Params, planQuery } from '../src/pg/sql.js';
 import {
   connectFixture,
   createBlockedEdge,
@@ -409,6 +410,71 @@ describe('field filters, pushed into SQL', () => {
     expect(await texts('archived')).toEqual([]);
     const { results } = await run('archived', provider, { includeArchived: true });
     expect(results.map((result) => result.id)).toEqual([ids.m6]);
+  });
+});
+
+/**
+ * The planner has two corpora now, and the difference is exactly the columns only one of them has.
+ *
+ * These assertions are on the SQL text rather than on rows, because that is what the difference
+ * IS: a node has no `m`, so `date:` has to read `n.updated_at` and `is:system` has to be
+ * unsatisfiable rather than a reference to a table that is not in the FROM clause. Everything
+ * that reads `n.` — path, facets, state, kind — is untouched, which is why one planner serves
+ * both instead of two drifting apart.
+ */
+describe('planning against the node corpus (M4)', () => {
+  function plan(source: string, target: 'message' | 'node') {
+    const params = new Params();
+    return planQuery(parseQueryStrict(source), {
+      params,
+      target,
+      textMode: 'substring',
+      textColumn: target === 'node' ? "coalesce(n.body, '')" : 'm.text',
+    });
+  }
+
+  it('reads a date filter off the node for nodes and off the message for messages', () => {
+    expect(plan('after:2026-07-01', 'node').sql).toContain('n.updated_at >=');
+    expect(plan('after:2026-07-01', 'message').sql).toContain('m.created_at >=');
+  });
+
+  it('compiles message-only clauses to FALSE for nodes, not to unsupported', () => {
+    // Unsatisfiable and unsupported are different answers. "Nothing matches" is the answer;
+    // "I could not evaluate this" makes a caller warn.
+    for (const source of ['is:system', 'has:decision', 'has:thread']) {
+      const planned = plan(source, 'node');
+      expect(planned.sql).toBe('FALSE');
+      expect(planned.residual).toBeNull();
+    }
+  });
+
+  it('searches a node’s own text, not a message body', () => {
+    const sql = plan('inven', 'node').sql ?? '';
+    expect(sql).toContain('n.path::text ILIKE');
+    expect(sql).toContain('n.title ILIKE');
+    expect(sql).toContain("coalesce(n.objective, '') ILIKE");
+    expect(sql).not.toContain('m.');
+  });
+
+  it('NEVER PUSHES a lens: term, on either corpus', () => {
+    for (const target of ['node', 'message'] as const) {
+      const planned = plan('lens:Lens.UI', target);
+      expect(planned.sql).toBeNull();
+      expect(planned.residual).toEqual({
+        op: 'field',
+        field: 'lens',
+        cmp: 'eq',
+        value: 'Lens.UI',
+      });
+    }
+  });
+
+  it('keeps an unexpanded lens: term out of the pushed half of a conjunction', () => {
+    const planned = plan('kind:task lens:Lens.UI', 'node');
+    // The pushable half still narrows, and the reference comes back as a residual so a caller
+    // reports it rather than presenting a superset as an answer.
+    expect(planned.sql).toContain('lower(n.kind)');
+    expect(planned.residual).toMatchObject({ field: 'lens' });
   });
 });
 
