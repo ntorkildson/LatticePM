@@ -88,6 +88,27 @@ export function describeUnsupported(unsupported: readonly Query[]): string[] {
 }
 
 /**
+ * The same contract, for a result that arrived from the server.
+ *
+ * `LensEvaluation.unsupported` is a list of *source strings*, not `Query` nodes — the server
+ * formats each clause on its way out, because a lens's compiled AST is deliberately not on the
+ * wire. So this is the twin of `describeUnsupported` above rather than a caller of it.
+ *
+ * The wording is harder than the palette's, and the difference is not cosmetic. A search box
+ * showing a superset is a list with extra rows in it, and a reader can see them. A lens showing a
+ * superset is a *number* — the rollup and every group total are aggregates over the whole match
+ * set, not over the visible rows — and a wrong number is the one thing on that page nobody can
+ * see through. So this says the clause was not applied, and says which parts of the answer are
+ * therefore a superset, in that order.
+ */
+export function describeEvaluatedUnsupported(unsupported: readonly string[]): string[] {
+  return unsupported.map((source) => {
+    const shown = source.trim() === '' ? 'Part of this query' : `\`${source}\``;
+    return `${shown} could not be evaluated and was NOT applied. The rows below, the counts above them, and every group total describe a superset of what this lens asks for.`;
+  });
+}
+
+/**
  * Whether the query asks for archived work.
  *
  * `includeArchived` is a query *option* on the provider, not a clause, and it defaults to false —

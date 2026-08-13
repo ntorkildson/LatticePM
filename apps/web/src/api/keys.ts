@@ -15,6 +15,24 @@ export const queryKeys = {
   edges: (nodeId: string) => ['edges', nodeId] as const,
   facets: (nodeId: string) => ['facets', nodeId] as const,
   events: (nodeId: string) => ['events', nodeId] as const,
+  /**
+   * Lenses.
+   *
+   * `['lens', ref]`, not `['node', ref]`, even though a lens IS a node. Two reasons, and either
+   * would be enough: the `node` invalidation is a blanket `['node']` prefix, and the three fields
+   * this key holds — query, grouping, pinned — change on `lens.updated`, which is a different
+   * event from every one that changes the node half.
+   *
+   * `lensEvaluation` is separate again, and keyed by the flags that change the answer. It is the
+   * expensive read in the app — three aggregates over the tree — so it must not refetch every
+   * time somebody edits the lens's title.
+   */
+  lens: (ref: string) => ['lens', ref] as const,
+  lensEvaluation: (ref: string, includeArchived: boolean) =>
+    ['lensEvaluation', ref, includeArchived] as const,
+  /** The sidebar's list. Keyed by the filter, because "pinned only" is a different question. */
+  lenses: (pinnedOnly: boolean) => ['lenses', pinnedOnly] as const,
+
   workflows: () => ['workflows'] as const,
   nodeKinds: () => ['nodeKinds'] as const,
   facetVocabulary: () => ['facetVocabulary'] as const,

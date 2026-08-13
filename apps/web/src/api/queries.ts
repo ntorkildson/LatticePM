@@ -3,6 +3,8 @@ import type {
   Edge,
   Event,
   FacetVocabularyEntry,
+  Lens,
+  LensEvaluation,
   NodeKind,
   Principal,
   Proposal,
@@ -163,6 +165,71 @@ export function usePendingProposals(enabled: boolean): UseQueryResult<Proposal[]
     enabled,
     queryFn: () => client.proposals.list({ status: 'pending', limit: 200 }),
     staleTime: 15_000,
+  });
+}
+
+/**
+ * The lens behind a node: its query, its grouping, its pinned flag.
+ *
+ * Split from `useNode` deliberately. A lens page needs both — the node half draws the title,
+ * the breadcrumb and the state, the lens half draws the query — and they are two rows in two
+ * tables changed by two different events. Folding them into one read would mean refetching the
+ * evaluation every time somebody renamed the thing.
+ */
+export function useLens(ref: string | null): UseQueryResult<Lens> {
+  const { client } = useLattice();
+  return useQuery({
+    queryKey: queryKeys.lens(ref ?? ''),
+    enabled: ref !== null,
+    queryFn: () => client.lenses.get(ref!),
+  });
+}
+
+/**
+ * Every lens the sidebar offers.
+ *
+ * Unpaginated by design on the server side — a lens is something somebody named on purpose — so
+ * this is one small request and it is cached like the registry rather than like the tree.
+ */
+export function useLenses(
+  options: { pinnedOnly?: boolean; enabled?: boolean } = {},
+): UseQueryResult<Lens[]> {
+  const { client } = useLattice();
+  const pinnedOnly = options.pinnedOnly ?? false;
+  return useQuery({
+    queryKey: queryKeys.lenses(pinnedOnly),
+    enabled: options.enabled ?? true,
+    queryFn: () => client.lenses.list({ pinnedOnly }),
+    staleTime: LIST_STALE_MS,
+  });
+}
+
+/**
+ * Running a lens: one request for the whole view.
+ *
+ * `GET /lenses/:ref/evaluate` returns the page of rows, the rollup over the ENTIRE match set,
+ * the per-group rollups, and each row's edges. That last one is why there is no `useEdges` per
+ * result row anywhere in the lens view: the edges arrive with the rows, from one indexed query
+ * over the page's ids, and a request per row would turn a fifty-row answer into fifty-one
+ * round trips.
+ *
+ * `LENS_PAGE_LIMIT` is the route's maximum. A lens is read by scrolling, not by paging, and the
+ * rollups already describe the whole set however long it is — so the page exists to bound the
+ * payload rather than to be navigated, and asking for the largest one keeps the first screen the
+ * only screen in every realistic case.
+ */
+export const LENS_PAGE_LIMIT = 200;
+
+export function useLensEvaluation(
+  ref: string | null,
+  options: { includeArchived?: boolean } = {},
+): UseQueryResult<LensEvaluation> {
+  const { client } = useLattice();
+  const includeArchived = options.includeArchived ?? false;
+  return useQuery({
+    queryKey: queryKeys.lensEvaluation(ref ?? '', includeArchived),
+    enabled: ref !== null,
+    queryFn: () => client.lenses.evaluate(ref!, { limit: LENS_PAGE_LIMIT, includeArchived }),
   });
 }
 

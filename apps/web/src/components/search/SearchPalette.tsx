@@ -1,17 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { parseQuery, type ParseError, type SearchResult } from '@lattice/search';
+import { parseQuery, type SearchResult } from '@lattice/search';
 import type { SearchResponse } from '@lattice/sdk';
 import { useMessageSearch } from '../../api/chat.js';
 import { highlightSpans } from '../../lib/highlight.js';
 import { nodeHref, useNavigate } from '../../lib/router.js';
-import {
-  describeUnsupported,
-  segmentQuery,
-  SYNTAX_HELP,
-  wantsArchived,
-} from '../../lib/query-help.js';
+import { describeUnsupported, SYNTAX_HELP, wantsArchived } from '../../lib/query-help.js';
 import { readJson, STORAGE_KEYS, writeJson } from '../../lib/storage.js';
 import { useLattice } from '../../state/lattice.js';
+import { ParseErrors, QueryUnderlay } from './QueryField.js';
+import { SaveAsLens } from './SaveAsLens.js';
 
 /**
  * The command palette.
@@ -29,8 +26,15 @@ import { useLattice } from '../../state/lattice.js';
  * runs. The bad token is underlined in place and the results stay on screen.
  *
  * **It says what it did not do.** Clauses the local index cannot evaluate are listed rather than
- * folded into the answer, and a `facet:` filter — which parses perfectly and matches nothing
- * until inheritance lands — gets a sentence saying exactly that.
+ * folded into the answer. `lens:Lens.UI` is the standing example and it is deliberate: resolving
+ * a lens reference means reading a row, and the local provider has no connection to anything, so
+ * it declares the clause `unsupported` and passes it through. Answering it here would mean a
+ * round trip in front of a keystroke, which is the one thing this palette refuses to do — so the
+ * note is the answer, and the lens's own page is where that query is actually run.
+ *
+ * **A query can become a lens without leaving the box.** ⌘↵ turns what you just typed into a
+ * node with a path, a channel and a conversation. That is the moment a filter somebody re-types
+ * every morning stops being transient, and it should cost one keystroke or nobody will do it.
  *
  * **Messages are here too, and they are a separate list.** Nodes are answered out of the corpus
  * in this browser; messages have to come from the server, because their volume grows without
@@ -65,6 +69,7 @@ export function SearchPalette({ onClose }: { onClose: () => void }): React.JSX.E
   const [history, setHistory] = useState<string[]>(() =>
     readJson<string[]>(STORAGE_KEYS.searchHistory, []),
   );
+  const [savingLens, setSavingLens] = useState(false);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLUListElement | null>(null);
@@ -93,6 +98,10 @@ export function SearchPalette({ onClose }: { onClose: () => void }): React.JSX.E
 
   useEffect(() => {
     setCursor(0);
+    // Editing the query abandons a half-filled save form. The form's title is derived from the
+    // query it was opened on, so leaving it up would offer to save one thing under another
+    // thing's name.
+    setSavingLens(false);
   }, [source]);
 
   /**
@@ -177,6 +186,13 @@ export function SearchPalette({ onClose }: { onClose: () => void }): React.JSX.E
         return;
       case 'Enter':
         event.preventDefault();
+        // ⌘↵ / Ctrl+↵ saves the query you just typed as a lens instead of opening a result. The
+        // same key, one modifier apart, because they are the same intent at two commitments: go
+        // and look at this, or keep this question.
+        if (event.metaKey || event.ctrlKey) {
+          if (source.trim() !== '' && parsed.errors.length === 0) setSavingLens(true);
+          return;
+        }
         commitAt(cursor);
         return;
       default:
@@ -224,28 +240,56 @@ export function SearchPalette({ onClose }: { onClose: () => void }): React.JSX.E
             of {indexCount} nodes · {outcome.elapsedMs.toFixed(1)} ms
             {indexPhase !== 'live' && ` · index ${indexPhase}`}
           </span>
-          <button
-            type="button"
-            className="hover:text-ink"
-            onClick={() => {
-              const next = !showHelp;
-              setShowHelp(next);
-              writeJson(STORAGE_KEYS.syntaxHelp, next);
-            }}
-          >
-            {showHelp ? 'hide syntax' : 'syntax'}
-          </button>
+          <span className="flex items-center gap-3">
+            {/*
+              The moment a filter becomes a thing with a home. It is one keystroke from the box —
+              ⌘↵ — and a button as well, because a shortcut nobody can see is a shortcut nobody
+              finds. Offered only when there is a query to save and it parses: a lens whose query
+              could not compile is refused by the server, and offering the action anyway would be
+              inviting somebody to press a button that cannot work.
+            */}
+            {source.trim() !== '' && parsed.errors.length === 0 && (
+              <button
+                type="button"
+                data-testid="save-as-lens"
+                className="hover:text-ink"
+                onClick={() => setSavingLens((current) => !current)}
+              >
+                {savingLens ? (
+                  'cancel'
+                ) : (
+                  <>
+                    save as lens <kbd className="rounded bg-surface-3 px-1 text-[10px]">⌘↵</kbd>
+                  </>
+                )}
+              </button>
+            )}
+            <button
+              type="button"
+              className="hover:text-ink"
+              onClick={() => {
+                const next = !showHelp;
+                setShowHelp(next);
+                writeJson(STORAGE_KEYS.syntaxHelp, next);
+              }}
+            >
+              {showHelp ? 'hide syntax' : 'syntax'}
+            </button>
+          </span>
         </div>
 
-        {parsed.errors.length > 0 && (
-          <ul className="border-b border-line bg-surface-2 px-4 py-2 text-[12px]" role="alert">
-            {parsed.errors.map((error, index) => (
-              <li key={index} className="text-danger" data-testid="parse-error">
-                {error.message}
-                {error.hint !== undefined && <span className="text-ink-dim"> — {error.hint}</span>}
-              </li>
-            ))}
-          </ul>
+        <ParseErrors errors={parsed.errors} />
+
+        {savingLens && (
+          <SaveAsLens
+            query={source.trim()}
+            onCancel={() => setSavingLens(false)}
+            onSaved={(lens) => {
+              remember();
+              onClose();
+              navigate(nodeHref(lens.node.id));
+            }}
+          />
         )}
 
         {unsupportedNotes.length > 0 && (
@@ -333,46 +377,6 @@ export function SearchPalette({ onClose }: { onClose: () => void }): React.JSX.E
           </div>
         )}
       </div>
-    </div>
-  );
-}
-
-/**
- * The squiggle layer.
- *
- * A mirror of the input's text, positioned exactly under it, with the runs the parser complained
- * about underlined. Same font, same padding, same size — the alignment is the whole trick, which
- * is why both are monospace and why this element is `aria-hidden`: it is a duplicate of text the
- * input already exposes.
- */
-function QueryUnderlay({
-  source,
-  errors,
-}: {
-  source: string;
-  errors: readonly ParseError[];
-}): React.JSX.Element {
-  const segments = segmentQuery(source, errors);
-  return (
-    <div
-      aria-hidden
-      data-testid="query-underlay"
-      className="pointer-events-none absolute inset-0 whitespace-pre px-4 py-3 font-mono text-[14px] text-transparent"
-    >
-      {segments.map((segment, index) =>
-        segment.errors.length === 0 ? (
-          <span key={index}>{segment.text}</span>
-        ) : (
-          <span
-            key={index}
-            data-testid="error-span"
-            title={segment.errors.map((error) => error.message).join('\n')}
-            className="underline decoration-danger decoration-wavy decoration-2 underline-offset-4"
-          >
-            {segment.text}
-          </span>
-        ),
-      )}
     </div>
   );
 }

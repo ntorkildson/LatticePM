@@ -7,6 +7,7 @@ import { RegistryPage } from './components/admin/RegistryPage.js';
 import { MentionWatch } from './components/channel/MentionWatch.js';
 import { NodePage } from './components/node/NodePage.js';
 import { ProposalWatch } from './components/node/ProposalWatch.js';
+import { PinnedLenses } from './components/lens/PinnedLenses.js';
 import { SearchPalette } from './components/search/SearchPalette.js';
 import { TreeView } from './components/tree/TreeView.js';
 import { useRoute } from './lib/router.js';
@@ -62,12 +63,22 @@ export function App(): React.JSX.Element {
         />
 
         <main className="grid min-h-0 flex-1 grid-cols-[minmax(260px,32%)_minmax(0,1fr)]">
-          <div className="min-h-0 border-r border-line">
-            <TreeView
-              selectedNodeId={selected.data?.node.id}
-              selectedPath={selected.data?.node.path}
-              includeArchived={includeArchived}
-            />
+          <div className="flex min-h-0 flex-col border-r border-line">
+            {/*
+              Above the tree, and small. A pinned lens is a cross-cutting concern that by
+              definition has no home in the hierarchy below it — "all UI work" is in five
+              branches — so it needs somewhere reachable that is not a place in the tree. It
+              renders nothing at all when nothing is pinned, which is why this is a section and
+              not a redesign of the pane.
+            */}
+            <PinnedLenses selectedNodeId={selected.data?.node.id ?? null} />
+            <div className="min-h-0 flex-1">
+              <TreeView
+                selectedNodeId={selected.data?.node.id}
+                selectedPath={selected.data?.node.path}
+                includeArchived={includeArchived}
+              />
+            </div>
           </div>
 
           <div className="min-h-0 overflow-hidden">
@@ -78,7 +89,9 @@ export function App(): React.JSX.Element {
                 // and every draft in the composer would be thrown away.
                 key={route.ref}
                 nodeRef={route.ref}
-                view={route.view ?? 'channel'}
+                // Passed through undefined on purpose: what "no view" means depends on the
+                // node's kind, and only `NodePage` has fetched the node.
+                view={route.view}
                 highlightMessageId={route.message ?? null}
               />
             )}

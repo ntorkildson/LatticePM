@@ -14,15 +14,29 @@ export type AdminSection = 'workflows' | 'kinds' | 'facets';
 /**
  * Which face of a node is showing.
  *
- * `channel` is the default and is therefore never written into the hash — `#/n/Game` and
- * `#/n/Game/channel` are the same place, and only the first is ever produced, so a URL somebody
- * copied last month still reads the way they wrote it. The other two exist because a mention and
- * a digest are things you want to be able to *send* somebody, and because the toast a `#path`
- * mention raises has to land the reader on the mention rather than near it.
+ * **An absent view means "the default face of this node", and what that is depends on the node.**
+ * For everything with a conversation it is `channel`, which is why `#/n/Game` has meant the
+ * channel since M1 and still does — `nodeHref(ref)` produces no suffix and a URL somebody
+ * bookmarked last month still reads the way they wrote it. For a `lens` it is `lens`, because the
+ * point of opening a saved question is to see its answer. That resolution happens in `NodePage`,
+ * where the node's kind is known, and not here, where it is not: a router that had to know a
+ * node's kind would have to fetch it, and parsing a URL would stop being synchronous.
+ *
+ * **`channel` therefore became addressable, and that changed in M4.** It used to be dropped on
+ * the way in and on the way out, on the reasoning that `#/n/Game` already said it. That reasoning
+ * fails for exactly one kind: if `/channel` were still dropped, a lens's conversation would have
+ * no URL at all — the hash would parse back to "no view", which for a lens means the results. So
+ * an explicitly named view now round-trips, all four of them, and the default is still never
+ * written. `nodeHref('Game')` is unchanged; `nodeHref('Game', { view: 'channel' })` is the form
+ * that used to collapse and now does not.
+ *
+ * `mentions` and `digest` were always addressable, because a mention and a digest are things you
+ * want to be able to *send* somebody, and because the toast a `#path` mention raises has to land
+ * the reader on the mention rather than near it.
  */
-export type NodeView = 'channel' | 'mentions' | 'digest';
+export type NodeView = 'channel' | 'mentions' | 'digest' | 'lens';
 
-const NODE_VIEWS: readonly NodeView[] = ['channel', 'mentions', 'digest'];
+const NODE_VIEWS: readonly NodeView[] = ['channel', 'mentions', 'digest', 'lens'];
 
 export type Route =
   | { name: 'tree' }
@@ -63,8 +77,8 @@ export function parseRoute(hash: string): Route {
       return { name: 'node', ref, message: decodeURIComponent(rest[1]) };
     }
     if ((NODE_VIEWS as readonly string[]).includes(rest[0]!) && rest.length === 1) {
-      const view = rest[0] as NodeView;
-      return view === 'channel' ? { name: 'node', ref } : { name: 'node', ref, view };
+      // Kept, including `channel`. A named view round-trips; only an ABSENT one is absent.
+      return { name: 'node', ref, view: rest[0] as NodeView };
     }
     return { name: 'not-found', hash: path };
   }
@@ -86,7 +100,7 @@ export function routeToHash(route: Route): string {
     case 'node': {
       const base = `#/n/${encodeURIComponent(route.ref)}`;
       if (route.message !== undefined) return `${base}/m/${encodeURIComponent(route.message)}`;
-      if (route.view !== undefined && route.view !== 'channel') return `${base}/${route.view}`;
+      if (route.view !== undefined) return `${base}/${route.view}`;
       return base;
     }
     case 'admin':

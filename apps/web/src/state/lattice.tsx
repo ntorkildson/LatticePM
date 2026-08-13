@@ -296,7 +296,9 @@ export function applyInvalidation(queryClient: QueryClient, plan: readonly Inval
         void queryClient.invalidateQueries({ queryKey: queryKeys.edges(item.nodeId) });
         break;
       case 'facets':
-        void queryClient.invalidateQueries({ queryKey: queryKeys.facets(item.nodeId) });
+        // The prefix, over every open panel. A facet applies to a subtree and the event names
+        // only its root; see `live-plan.ts`.
+        void queryClient.invalidateQueries({ queryKey: ['facets'] });
         break;
       case 'events':
         void queryClient.invalidateQueries({ queryKey: queryKeys.events(item.nodeId) });
@@ -327,6 +329,19 @@ export function applyInvalidation(queryClient: QueryClient, plan: readonly Inval
       case 'proposals':
         // The shared prefix, hitting the node page's list and the tree's rollup together.
         void queryClient.invalidateQueries({ queryKey: ['proposals'] });
+        break;
+      case 'lens':
+        // The whole prefix, for the reason `node` gives above: a lens query is keyed by the
+        // *ref* the URL used, which may be a path or a UUID, and there is at most one open.
+        void queryClient.invalidateQueries({ queryKey: ['lens'] });
+        break;
+      case 'lenses':
+        // Prefix: one query per `pinnedOnly` value, and a new lens can belong to either list.
+        void queryClient.invalidateQueries({ queryKey: ['lenses'] });
+        break;
+      case 'lensResults':
+        // Prefix over every ref and every flag. At most one is mounted; see `live-plan.ts`.
+        void queryClient.invalidateQueries({ queryKey: ['lensEvaluation'] });
         break;
       case 'containing': {
         for (const [key, data] of queryClient.getQueriesData<SubtreeEntry[]>({

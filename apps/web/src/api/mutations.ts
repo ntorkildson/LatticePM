@@ -1,5 +1,13 @@
 import { useMutation, useQueryClient, type UseMutationResult } from '@tanstack/react-query';
-import type { CreateNodeInput, Node, PatchNodeInput, StateRollup } from '@lattice/schema';
+import type {
+  CreateLensInput,
+  CreateNodeInput,
+  Lens,
+  Node,
+  PatchNodeInput,
+  StateRollup,
+  UpdateLensInput,
+} from '@lattice/schema';
 import type { NodeRef } from '@lattice/schema';
 import type { DecidedProposal, MoveResult, SubtreeEntry } from '@lattice/sdk';
 import { newIdempotencyKey } from '../lib/idempotency.js';
@@ -292,6 +300,88 @@ export function useDecideProposal(): UseMutationResult<
       // vanished on a 409 would be a proposal the human has to go and look for.
       if (snapshot !== undefined) restoreCaches(queryClient, snapshot);
     },
+  });
+}
+
+export interface UpdateLensVars {
+  /** The ref the view is keyed by, so the optimistic write lands on the cached row. */
+  ref: string;
+  input: UpdateLensInput;
+  idempotencyKey?: string;
+}
+
+/**
+ * Editing the lens half of a lens node: its query, its grouping, its pinned flag.
+ *
+ * Not `usePatchNode`. `PATCH /lenses/:ref` takes exactly these three fields and `PATCH
+ * /nodes/:ref` takes the node's; a single hook fanning out to two endpoints would be a place for
+ * the two rule sets to blur into one.
+ *
+ * The optimistic write covers the lens row only, and the evaluation is deliberately NOT faked.
+ * Its rollups are three aggregates over the whole tree and there is no honest guess at what they
+ * become — a lens that showed `12 blocked` for the old query under the new query's heading would
+ * be worse than a blank moment. So the query field updates immediately, the results say they are
+ * reloading, and the answer arrives from the one place that can compute it.
+ */
+export function useUpdateLens(): UseMutationResult<
+  { lens: Lens },
+  unknown,
+  UpdateLensVars,
+  { previous: Lens | undefined }
+> {
+  const { client } = useLattice();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (vars: UpdateLensVars) =>
+      client.lenses.update(vars.ref, vars.input, {
+        idempotencyKey: vars.idempotencyKey ?? newIdempotencyKey('lens-update'),
+      }),
+    onMutate: (vars) => {
+      const key = ['lens', vars.ref];
+      const previous = queryClient.getQueryData<Lens>(key);
+      if (previous !== undefined) {
+        queryClient.setQueryData<Lens>(key, {
+          ...previous,
+          ...(vars.input.query === undefined ? {} : { query: vars.input.query }),
+          ...(vars.input.pinned === undefined ? {} : { pinned: vars.input.pinned }),
+        });
+      }
+      return { previous };
+    },
+    onError: (_error, vars, context) => {
+      if (context?.previous !== undefined) {
+        queryClient.setQueryData<Lens>(['lens', vars.ref], context.previous);
+      }
+    },
+  });
+}
+
+export interface CreateLensVars {
+  input: CreateLensInput;
+  idempotencyKey?: string;
+}
+
+/**
+ * Saving a query as a lens.
+ *
+ * Not optimistic, and that is the exception to this file's second rule rather than an oversight.
+ * The other creates put a placeholder row in a list the reader is already looking at; this one
+ * navigates to a page that does not exist yet, and a placeholder lens would be a page with no
+ * results, no rollup, and a path the server has not agreed to. The write is one round trip and
+ * the reader is waiting for the answer, not for the row.
+ */
+export function useCreateLens(): UseMutationResult<
+  { lens: Lens; channelId: string },
+  unknown,
+  CreateLensVars
+> {
+  const { client } = useLattice();
+  return useMutation({
+    mutationFn: (vars: CreateLensVars) =>
+      client.lenses.create(vars.input, {
+        idempotencyKey: vars.idempotencyKey ?? newIdempotencyKey('lens-create'),
+      }),
   });
 }
 

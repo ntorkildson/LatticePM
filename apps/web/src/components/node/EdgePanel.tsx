@@ -113,8 +113,20 @@ function EdgeGroup({
               <a href={nodeHref(target)} className="truncate font-mono text-[12px] text-accent">
                 {target.slice(0, 8)}…
               </a>
+              {/*
+                Kind AND direction, from rows this panel already holds. `relates-to` reads the
+                same both ways; `implements` and `derived-from` do not, and a list showing only
+                the kind left the reader to work out which end they were standing on. The arrow
+                points away from this node when this node is the edge's source.
+              */}
               {otherEnd === 'either' && (
-                <span className="text-[10px] text-ink-faint">{edge.kind}</span>
+                <span
+                  className="text-[10px] text-ink-faint"
+                  data-testid="edge-kind"
+                  data-direction={edge.srcId === selfId ? 'out' : 'in'}
+                >
+                  {edge.srcId === selfId ? '→' : '←'} {edge.kind}
+                </span>
               )}
               {edge.note !== null && (
                 <span className="truncate text-[11px] text-ink-faint">{edge.note}</span>
