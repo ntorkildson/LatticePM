@@ -63,7 +63,8 @@ describe('node_brief', () => {
     // Assignee as a handle, not a UUID.
     expect(brief.assignee).toEqual({ handle: 'dana', name: 'Dana', kind: 'human' });
 
-    // Facets, direct only. Inheritance is M2 and the brief does not pretend otherwise.
+    // Facets, direct only — and since M4 that is a known gap rather than the whole truth, because
+    // inherited values are real and `facet:` matches them. See the header of `packages/core/src/brief.ts`.
     expect(brief.facets).toEqual({ direct: { milestone: ['vertical-slice'], system: ['ui'] } });
 
     // Children, summarised by category, with the notable ones named worst-news-first.

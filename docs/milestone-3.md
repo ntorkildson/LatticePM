@@ -241,7 +241,8 @@ and revoking it closes both doors.
 - **Boards, sprints, lanes.** Unchanged from M2. `pm_id` is a second column, not the beginning of a
   membership model.
 - **Facet inheritance, lenses, plugins, real VCS integrations, the CLI.** Unchanged from M1 — see
-  [`milestone-1.md`](./milestone-1.md).
+  [`milestone-1.md`](./milestone-1.md). _(The first two arrived in M4 — see
+  [`milestone-4.md`](./milestone-4.md); the rest have not.)_
 
 ## Known rough edges
 

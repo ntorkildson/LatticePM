@@ -82,10 +82,12 @@ feature would have been.
 - **Facet inheritance.** `node.facets_resolved` exists, is indexed, and is `{}` on every row. Facets
   authored on a node work everywhere: they are settable, visible, and searchable with `facet:`. What
   a node does not do is inherit a facet from an ancestor, and every surface that mentions facets says
-  so rather than leaving it to be discovered.
+  so rather than leaving it to be discovered. _(Built in M4 — see
+  [`milestone-4.md`](./milestone-4.md).)_
 - **Lenses.** The `lens` table exists; nothing reads or writes it. Saved queries with a `group_by`
   are the mechanism that replaces boards and sprints, and they are worth building against a real
-  studio's queries rather than guessed at.
+  studio's queries rather than guessed at. _(Built in M4, against a real studio's tree — see
+  [`milestone-4.md`](./milestone-4.md).)_
 - **Plugins.** `plugins/git` and `plugins/perforce` are a manifest and a README each.
 - **Real VCS integrations.** `packages/vcs` is the seam and the pure parts — path rules, reference
   extraction, cursor and resume semantics — plus one complete `MemoryVcsProvider`. The Git, Lore,
@@ -123,6 +125,11 @@ fix alone would still have filtered every tagged node out in SQL. `facet:k=v`, `
 `has:facet` now read the same source on all three surfaces. Left here rather than deleted because
 the shape of the bug — one query language, two backing columns — is the thing to watch for when
 facet _inheritance_ actually lands and `facets_resolved` stops being empty.
+
+_M4 note: it landed, and the watch was the right one. Migration 0007 made `facets_resolved` real,
+and the fix above then had the wrong column: the push-down and the corpus were both pointed back at
+`facets_resolved`, together, along with `GET /nodes/:ref/facets`. One filter, one backing column,
+three surfaces._
 
 **`has:blocker` and `body:` are not answerable against nodes.** `blocks` edges and node bodies are
 not in the node corpus. The web client lists them as clauses it could not apply and returns a

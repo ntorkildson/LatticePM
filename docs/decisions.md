@@ -217,8 +217,12 @@ absent, and `activity` is built from the event log instead: a 7-day count, the l
 the last N events summarised to one line each. That is the honest version of "what has been
 happening here" when there is no conversation to summarise.
 
-Inherited facets are absent for the same reason: resolution is M2, so `facets.direct` is the whole
-truth.
+Inherited facets are absent for the same reason: resolution was M2's other half, so `facets.direct`
+was the whole truth. _(M4 note: resolution landed and this stopped being true. `facets.direct` is
+still authored rows only, which now makes the brief the one surface that disagrees with `facet:`
+about what applies to a node. It is recorded as a rough edge in
+[`milestone-4.md`](./milestone-4.md) rather than fixed there, because the fix changes the wire
+shape.)_
 
 ### `tree` returns text, not JSON
 
@@ -448,6 +452,74 @@ aggregates beside it. The seam is a named predicate applied identically to the p
 and the group aggregate; it returns `TRUE`, and if read ever becomes restrictable that is the one
 place all three change together.
 
+### A lens is a view of a node, so `channel` became addressable (M4)
+
+`#/n/Lens.UI` already pointed at a lens before there was anything to show there — a lens is a node,
+so it had a page from the moment the kind existed. What it needed was a *view*, not a second page,
+and giving it one would have meant two places that both have to know how a node is renamed.
+
+So `NodeView` gained `'lens'`, and **which face shows first depends on the node's kind**: a lens
+opens on its results, everything else on its conversation. That resolution happens in `NodePage`,
+where the kind is known, and deliberately not in the router — a router that had to know a node's
+kind would have to fetch one, and parsing a URL would stop being synchronous.
+
+That forced one change to the router worth writing down, because it altered a URL shape that had
+been stable since M1. `channel` used to be dropped on the way in *and* on the way out:
+`parseRoute('#/n/X/channel')` returned no view, and `nodeHref(x, { view: 'channel' })` returned
+`#/n/X`, on the reasoning that `#/n/X` already said it. For a lens that reasoning fails — the
+conversation would have no URL at all, because the hash would parse back to "no view", which for a
+lens means the results. So a view somebody **named** now round-trips, all four of them, and only an
+**absent** view is absent. `nodeHref('Game')` is unchanged, which is the form every existing caller
+uses.
+
+### A lens edit is committed, not continuous — with a local preview (M4)
+
+A lens is a node and its edits are events on a channel, so PATCHing per keystroke would fill that
+channel with `lens.updated` from somebody typing. The query field therefore parses on every
+keystroke and saves on Enter, reverts on Escape.
+
+The gap that leaves — a query box that does not answer while you type — is filled locally rather
+than by relaxing the rule. The whole node corpus is already in the browser, so while the draft
+differs from what is saved the field shows a match count from a synchronous scan of the client
+index, labelled as a preview. The authoritative answer stays the server's, because only it can
+count a set larger than the page and only it resolves `lens:`. Same components as ⌘K — literally
+the same `QueryUnderlay` and `ParseErrors`, extracted rather than copied, because the promise of
+one query language is that a malformed `in:Game..Audio` is explained the same way wherever it is
+typed.
+
+### The facet invalidation is broad on purpose, and the narrow one was a bug (M4)
+
+`facet.set` names ONE node and, since migration 0007, changes the resolved set of that node's whole
+subtree. The browser's invalidation planner has no ancestry — it knows a node's cached parent and
+nothing above that — so "is the open node beneath the tagged one" is a question it cannot answer.
+The precise-looking version, invalidating only the tagged node's facet panel, left a task showing
+the facets it had before somebody tagged its area: stale, silent, and fixed only by a reload. It
+was found by an end-to-end test on the first run, not by reading the code.
+
+So `{ kind: 'facets' }` carries no node id and invalidates every open facet panel, of which there
+is at most one. The same trade, for the same reason, produced `lensResults`: a lens is a query over
+the whole tree, so a node created in `Art` or a state moved in `Engineering` can change its answer,
+and working out *which* lenses an event touches means running every lens's query against the
+changed node in the browser on every event — a matcher this planner does not have and should not
+grow. It is affordable because an evaluation query is only mounted while somebody is looking at a
+lens, and React Query refetches only active queries, so "every open lens evaluation" is "the one on
+screen, if there is one".
+
+### Group totals may exceed the row count, and the UI says so rather than hiding it (M4)
+
+A facet is multi-valued, so a node tagged `art` and `eng` belongs to two groups and is rendered
+under both headings. Deduplicating it into the first heading would make that group's rollup
+disagree with the rows beneath it, which is the one failure a summary must not have. A group with
+no rows on the current page keeps its heading, its rollup, and a "none on this page" note, for the
+same reason: the rollup is over the whole match set and the rows are one globally-ordered page, so
+a heading that vanished would read as zero.
+
+`unsupported` gets harder wording on a lens than in the palette, and the twin function
+(`describeEvaluatedUnsupported`) is a twin rather than a caller because the server sends formatted
+source strings — a lens's compiled AST is deliberately not on the wire. A search box showing a
+superset is a list with extra rows a reader can see; a lens showing a superset is a *number*, and a
+wrong number is the one thing on that page nobody can see through.
+
 ## Things left undone, deliberately
 
 ### In the MCP layer
@@ -471,8 +543,15 @@ place all three change together.
   `lattice://node/<path>`, but an agent polling `changelog` from a cursor is the same information
   with no connection to keep alive.
 
-Things the API and SDK layers left undone are in [`api.md`](./api.md); what the milestone as a
-whole does not contain is in [`milestone-1.md`](./milestone-1.md).
+This list is M1's, and later milestones closed most of it — the mutation tools and the proposal
+gate landed in M3, `lens_create` and `lens_eval` in M4. It is kept as written for the same reason
+the struck-through decisions above are: the reasoning for deferring something is worth more than
+the list is.
+
+Things the API and SDK layers left undone are in [`api.md`](./api.md); what each milestone as a
+whole does not contain is in [`milestone-1.md`](./milestone-1.md) through
+[`milestone-4.md`](./milestone-4.md), each of which is the state of everything the ones after it
+did not touch.
 
 ## Open questions the doc raised that this workstream did not answer
 

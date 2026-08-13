@@ -320,7 +320,13 @@ export const nodeBriefWireSchema = z.object({
   viaAlias: z.boolean(),
   requestedPath: pathSchema.nullable(),
   facets: z.object({
-    /** Authored on this node only; inheritance is M2. */
+    /**
+     * Authored on this node only, and NOT the effective set.
+     *
+     * Inherited values became real in M4 and are not carried here — see the header of
+     * `packages/core/src/brief.ts`. `GET /nodes/:ref/facets` is the call that answers "what
+     * applies to this node", with an `origin` on every entry.
+     */
     direct: z.record(z.array(z.string())),
     /** Explicit "this node does not carry the value an ancestor set". Usually empty. */
     negated: z.record(z.array(z.string())),

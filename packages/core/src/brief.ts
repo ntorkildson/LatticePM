@@ -28,9 +28,13 @@ import { resolveNodeRef } from './nodes.js';
  * `getChannelDigest` — because folding an unbounded, opt-in firehose into the one call an agent
  * makes to orient is how a brief stops being cheap.
  *
- * Still deliberately absent: **inherited facets**. Facet inheritance resolution is M2's other
- * half (`decisions.md`), so `facets.direct` is the whole truth and `facets.inherited` would be a
- * guess.
+ * Still absent, and since M4 this is a **gap rather than a deferral**: `facets.direct` is the rows
+ * authored on this node, and inherited values are now real — migration 0007 resolves them into
+ * `node.facets_resolved`, which is what `facet:` matches on every surface. So an agent can find a
+ * node with `facet:discipline=art` and then read a brief for it that lists no facets at all, which
+ * is exactly the one-filter-two-meanings disagreement the rest of M4 exists to end. The fix is an
+ * `inherited` key populated from `node.facets_resolved` minus `direct`; it changes the wire shape,
+ * so it is written down rather than smuggled in. Listed as a rough edge in `milestone-4.md`.
  *
  * Everything here is shaped, counted, or capped.
  */
@@ -131,7 +135,7 @@ export interface NodeBrief {
   viaAlias: boolean;
   requestedPath: string | null;
   facets: {
-    /** `{ system: ['ui'] }`. Authored on this node only; inheritance is M2. */
+    /** `{ system: ['ui'] }`. Authored on this node only — inherited values are not here yet. */
     direct: Record<string, string[]>;
     /** Explicit "this node does not carry the value an ancestor set". Usually empty. */
     negated: Record<string, string[]>;
